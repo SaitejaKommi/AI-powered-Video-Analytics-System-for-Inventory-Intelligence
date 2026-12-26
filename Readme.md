@@ -39,7 +39,7 @@ Everything left of the dashboard runs in one background thread, so extra browser
 
 ## 1. Install
 
-Python 3.10 or newer.
+Python 3.10 or newer. On Windows, double-click `setup.bat` once, then `start.bat` to run. Or by hand:
 
 ```bash
 python -m venv venv
