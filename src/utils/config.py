@@ -72,6 +72,7 @@ def validate(cfg):
     number("tracking", "track_buffer", 1, kind=int)
     number("alerts", "cooldown_seconds", 0)
     number("alerts", "vanish_after_seconds", 0)
+    number("alerts", "camera_offline_seconds", 0)
 
     crossing = cfg.get("line_crossing") or {}
     line = crossing.get("line")

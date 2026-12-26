@@ -1,4 +1,5 @@
 import copy
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -81,13 +82,104 @@ def test_going_around_a_short_line_is_not_counted():
 
 # --- database ---
 
-def test_stock_and_correction(db):
-    assert db.set_stock(100) == 100
-    assert db.record_movement(1, "IN") == 101
-    assert db.record_movement(2, "OUT") == 100
-    assert db.set_stock(98) == 98
-    assert InventoryDatabase(db.db_path).get_current_count() == 98
-    assert db.get_day_totals() == (1, 1)
+OPENING = {"UltraTech": 200, "Sagar": 29}
+
+
+def move(db, direction, n):
+    for i in range(n):
+        db.record_movement(i, direction)
+
+
+def test_opening_stock_by_brand(db):
+    assert db.set_counted_stock(OPENING) == {}
+    assert db.get_stock() == {"UltraTech": 200, "Sagar": 29}
+    assert db.get_current_count() == 229
+    assert db.get_unexplained() == 0
+
+
+def test_honest_sale(db):
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("SALE", "Ravi", {"UltraTech": 7, "Sagar": 3})
+    move(db, "OUT", 4)
+    assert db.get_unexplained() == 0  # half way through is not theft
+    move(db, "OUT", 6)
+    db.finish_slip(slip)
+    assert db.get_stock() == {"UltraTech": 193, "Sagar": 26}
+    assert db.get_unexplained() == 0
+
+
+def test_ordered_10_loaded_15(db):
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("SALE", "Ravi", {"UltraTech": 10})
+    move(db, "OUT", 15)
+    db.finish_slip(slip)
+    (row,) = db.get_slips()
+    assert (row["billed"], row["seen"]) == (10, 15)
+    assert db.get_stock()["UltraTech"] == 190
+    assert db.get_unexplained() == 5
+
+
+def test_delivery_and_bag_carried_back(db):
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("DELIVERY", "Truck", {"Sagar": 50})
+    move(db, "IN", 48)
+    db.finish_slip(slip)
+    assert db.get_unexplained() == 2  # billed 50, only 48 came
+    slip = db.open_slip("SALE", "Ravi", {"Sagar": 5})
+    move(db, "OUT", 6)
+    move(db, "IN", 1)
+    assert db.get_open_slip()["seen"] == 5
+
+
+def test_bags_without_a_bill_and_cancelled_bill(db):
+    db.set_counted_stock(OPENING)
+    move(db, "OUT", 2)
+    assert db.get_unexplained() == 2
+    slip = db.open_slip("SALE", "Ravi", {"Sagar": 5})
+    move(db, "OUT", 3)
+    db.cancel_slip(slip)
+    assert db.get_stock() == OPENING and db.get_unexplained() == 5
+
+
+def test_physical_count_reports_missing_per_brand(db):
+    db.set_counted_stock(OPENING)
+    move(db, "OUT", 5)
+    assert db.set_counted_stock({"UltraTech": 195, "Sagar": 29, "ACC": 10}) == {"UltraTech": -5}
+    assert db.get_unexplained() == 0
+    with pytest.raises(ValueError, match="Sagar"):
+        db.set_counted_stock({"UltraTech": 195, "ACC": 10})
+
+
+def test_adding_a_brand_does_not_hide_missing_bags(db):
+    db.set_counted_stock(OPENING)
+    move(db, "OUT", 5)
+    db.add_brand("ACC", 60)
+    assert db.get_stock()["ACC"] == 60 and db.get_unexplained() == 5
+    with pytest.raises(ValueError):
+        db.add_brand("acc ", 1)
+
+
+def test_only_one_open_slip_and_no_double_finish(db):
+    slip = db.open_slip("SALE", "A", {"Sagar": 1})
+    with pytest.raises(ValueError):
+        db.open_slip("SALE", "B", {"Sagar": 1})
+    with pytest.raises(ValueError):
+        db.set_counted_stock(OPENING)
+    db.finish_slip(slip)
+    with pytest.raises(ValueError):
+        db.finish_slip(slip)
+    assert db.get_stock() == {"Sagar": -1}
+
+
+def test_old_database_is_upgraded(tmp_path):
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE inventory_events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp DATETIME, "
+                 "object_id INTEGER, event_type TEXT, count_after_event INTEGER)")
+    conn.execute("INSERT INTO inventory_events (event_type, count_after_event) VALUES ('IN', 7)")
+    conn.commit()
+    conn.close()
+    assert InventoryDatabase(path).record_movement(1, "IN") == 8
 
 
 def test_concurrent_writers_lose_nothing(db):
@@ -126,6 +218,33 @@ def test_normal_stocking_does_not_alert(db):
         a.evaluate([track(i, 600)], [(i, "IN")], DAY, clock=i)
     a.evaluate([], [], DAY, clock=10_000)
     assert n.sent == []
+
+
+def test_extra_bags_alert_on_the_first_extra_bag(db):
+    n = Notifier()
+    a = AnomalyDetector(db, n, "Cement Bag")
+    for party in ("Ravi", "Kumar"):
+        slip = db.open_slip("SALE", party, {"UltraTech": 10})
+        for i in range(15):
+            db.record_movement(i, "OUT")
+            a.check_slip(i, "OUT", db.get_open_slip(), clock=i)
+            assert len(n.sent) == (party == "Kumar") + (i >= 10)
+        db.finish_slip(slip)
+    assert n.sent == ["EXTRA_BAGS"] * 2
+
+
+def test_no_bill_and_camera_offline_alerts(db):
+    n = Notifier()
+    a = AnomalyDetector(db, n, "Cement Bag", camera_offline_seconds=120)
+    a.check_slip(1, "IN", None, clock=0)
+    a.check_slip(1, "OUT", None, clock=1)
+    a.check_slip(2, "OUT", None, clock=2)
+    assert n.sent == ["NO_BILL"]
+    for clock in range(10, 400, 10):
+        a.check_camera(False, clock=clock)
+    a.check_camera(True, clock=400)
+    a.check_camera(False, clock=410)
+    assert n.sent == ["NO_BILL", "CAMERA_OFFLINE"]
 
 
 def test_vanish_alert_is_opt_in(db):
@@ -198,7 +317,7 @@ def test_pipeline_end_to_end_and_double_start(clip, db):
     cfg = load_config()
     cfg["video"]["source"] = clip
     cfg["counting"]["target_class"] = "Cement Bag"
-    db.set_stock(10)
+    db.set_counted_stock({"Sagar": 10})
     p = Pipeline(cfg, detector=FakeDetector(), db=db, notifier=Notifier())
     before = threading.active_count()
     for _ in range(5):  # five tabs pressing Start

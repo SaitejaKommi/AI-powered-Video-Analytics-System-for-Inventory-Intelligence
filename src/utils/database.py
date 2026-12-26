@@ -12,7 +12,13 @@ def _now():
 
 class InventoryDatabase:
     """
-    SQLite ledger. Stock is the count_after_event of the last row.
+    Two independent records of the same godown, so they can be compared:
+
+    - camera: inventory_events, every bag seen crossing the line
+    - book:   stock_entries, stock per brand from counts, deliveries and sales
+
+    A slip is one customer order or one delivery. While it is open, bags the
+    camera sees are attached to it. Book minus camera is what nobody explained.
 
     Writes are synchronous: a crossing happens every few seconds and the insert
     takes about a millisecond, so a queue would only add ways to lose events.
@@ -39,6 +45,35 @@ class InventoryDatabase:
                     object_id INTEGER,
                     last_zone TEXT
                 )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS slips (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL CHECK (kind IN ('SALE', 'DELIVERY')),
+                    party TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    opened_at DATETIME NOT NULL,
+                    closed_at DATETIME
+                )""")
+            # One doorway, so only one slip can own the bags going through it.
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_open_slip ON slips(status) WHERE status = 'OPEN'")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS slip_lines (
+                    slip_id INTEGER NOT NULL REFERENCES slips(id),
+                    brand TEXT NOT NULL,
+                    quantity INTEGER NOT NULL CHECK (quantity > 0)
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS stock_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp DATETIME NOT NULL,
+                    brand TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    change INTEGER NOT NULL,
+                    slip_id INTEGER REFERENCES slips(id)
+                )""")
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(inventory_events)")]
+            if "slip_id" not in columns:  # database from an older version
+                conn.execute("ALTER TABLE inventory_events ADD COLUMN slip_id INTEGER")
         logger.info(f"Database ready at {db_path}")
 
     @contextmanager
@@ -50,37 +85,43 @@ class InventoryDatabase:
         finally:
             conn.close()
 
-    def _append(self, event_type, object_id, next_count):
-        """Read the last count and insert the next one under a single write lock."""
+    @contextmanager
+    def _write(self):
+        """One transaction, holding the write lock from the first read."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT count_after_event FROM inventory_events ORDER BY id DESC LIMIT 1").fetchone()
-            count = next_count(row[0] if row else 0)
-            conn.execute(
-                "INSERT INTO inventory_events (timestamp, object_id, event_type, count_after_event) "
-                "VALUES (?, ?, ?, ?)", (_now(), object_id, event_type, count))
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
             conn.execute("COMMIT")
-        return count
+
+    @staticmethod
+    def _camera_count(conn):
+        row = conn.execute(
+            "SELECT count_after_event FROM inventory_events ORDER BY id DESC LIMIT 1").fetchone()
+        return row[0] if row else 0
+
+    @staticmethod
+    def _open_slip_id(conn):
+        row = conn.execute("SELECT id FROM slips WHERE status = 'OPEN'").fetchone()
+        return row[0] if row else None
+
+    # --- camera ---
 
     def record_movement(self, object_id, event_type):
-        """Record "IN" or "OUT" and return the new stock."""
-        delta = {"IN": 1, "OUT": -1}[event_type]
-        return self._append(event_type, object_id, lambda count: count + delta)
-
-    def set_stock(self, count):
-        """Opening stock, or a correction after a physical count."""
-        return self._append("ADJUST", None, lambda _: int(count))
+        """Record "IN" or "OUT" against the open slip, if any. Returns the new camera count."""
+        with self._write() as conn:
+            count = self._camera_count(conn) + {"IN": 1, "OUT": -1}[event_type]
+            conn.execute(
+                "INSERT INTO inventory_events (timestamp, object_id, event_type, count_after_event, slip_id) "
+                "VALUES (?, ?, ?, ?, ?)", (_now(), object_id, event_type, count, self._open_slip_id(conn)))
+        return count
 
     def get_current_count(self):
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT count_after_event FROM inventory_events ORDER BY id DESC LIMIT 1").fetchone()
-        return row[0] if row else 0
-
-    def has_events(self):
-        with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM inventory_events LIMIT 1").fetchone() is not None
+            return self._camera_count(conn)
 
     def get_day_totals(self, day=None):
         """(in, out) for a YYYY-MM-DD day, today by default."""
@@ -109,3 +150,132 @@ class InventoryDatabase:
             return conn.execute(
                 "SELECT timestamp, alert_type, object_id, last_zone "
                 "FROM security_alerts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    # --- book stock ---
+
+    def get_stock(self):
+        """{brand: bags} from counts, deliveries and sales."""
+        with self._connect() as conn:
+            return dict(conn.execute(
+                "SELECT brand, SUM(change) FROM stock_entries GROUP BY brand ORDER BY brand").fetchall())
+
+    def add_brand(self, brand, bags):
+        """A brand already in the godown but not in the book yet. Not for deliveries."""
+        brand, bags = brand.strip(), int(bags)
+        if not brand or bags < 0:
+            raise ValueError("Enter a brand name and the number of bags")
+        with self._write() as conn:
+            if conn.execute("SELECT 1 FROM stock_entries WHERE brand = ? COLLATE NOCASE", (brand,)).fetchone():
+                raise ValueError(f"{brand} is already in the list")
+            conn.execute("INSERT INTO stock_entries (timestamp, brand, kind, change) VALUES (?, ?, 'OPENING', ?)",
+                         (_now(), brand, bags))
+            conn.execute(
+                "INSERT INTO inventory_events (timestamp, event_type, count_after_event) VALUES (?, 'ADJUST', ?)",
+                (_now(), self._camera_count(conn) + bags))
+
+    def set_counted_stock(self, counted):
+        """
+        Save a physical count of the whole godown: {brand: bags}.
+
+        Resets the camera count to the same total. Returns {brand: difference}
+        for the brands that did not match the book.
+        """
+        counted = {brand.strip(): int(n) for brand, n in counted.items() if brand.strip()}
+        if any(n < 0 for n in counted.values()):
+            raise ValueError("A count cannot be negative")
+        with self._write() as conn:
+            if self._open_slip_id(conn):
+                raise ValueError("Finish the open loading before counting stock")
+            book = dict(conn.execute("SELECT brand, SUM(change) FROM stock_entries GROUP BY brand").fetchall())
+            missing = set(book) - set(counted)
+            if missing:
+                raise ValueError(f"Count every brand. Missing: {', '.join(sorted(missing))}")
+            differences = {}
+            for brand, n in counted.items():
+                change = n - book.get(brand, 0)
+                if change or brand not in book:
+                    kind = "COUNT" if brand in book else "OPENING"
+                    conn.execute("INSERT INTO stock_entries (timestamp, brand, kind, change) VALUES (?, ?, ?, ?)",
+                                 (_now(), brand, kind, change))
+                    if brand in book:
+                        differences[brand] = change
+            conn.execute(
+                "INSERT INTO inventory_events (timestamp, event_type, count_after_event) VALUES (?, 'ADJUST', ?)",
+                (_now(), sum(counted.values())))
+        return differences
+
+    def get_unexplained(self):
+        """
+        Bags the camera saw leave that no finished slip accounts for.
+
+        Positive: more left than was billed. Bags on the open slip are not
+        counted until it is finished.
+        """
+        slip = self.get_open_slip()
+        in_progress = 0
+        if slip:
+            in_progress = slip["seen"] if slip["kind"] == "SALE" else -slip["seen"]
+        return sum(self.get_stock().values()) - (self.get_current_count() + in_progress)
+
+    # --- slips ---
+
+    def open_slip(self, kind, party, lines):
+        """lines: {brand: quantity}. Returns the slip id."""
+        lines = {brand: int(n) for brand, n in lines.items() if n}
+        if not lines or any(n < 0 for n in lines.values()):
+            raise ValueError("Enter the number of bags for at least one brand")
+        if not party.strip():
+            raise ValueError("Enter a name")
+        with self._write() as conn:
+            if self._open_slip_id(conn):
+                raise ValueError("Another loading is still open")
+            slip_id = conn.execute("INSERT INTO slips (kind, party, opened_at) VALUES (?, ?, ?)",
+                                   (kind, party.strip(), _now())).lastrowid
+            conn.executemany("INSERT INTO slip_lines VALUES (?, ?, ?)",
+                             [(slip_id, brand, n) for brand, n in lines.items()])
+        return slip_id
+
+    def finish_slip(self, slip_id):
+        """Move the billed bags in the book. The camera difference stays visible on the slip."""
+        with self._write() as conn:
+            row = conn.execute("SELECT kind FROM slips WHERE id = ? AND status = 'OPEN'", (slip_id,)).fetchone()
+            if row is None:
+                raise ValueError("This loading is already closed")
+            sign = -1 if row[0] == "SALE" else 1
+            for brand, n in conn.execute(
+                    "SELECT brand, quantity FROM slip_lines WHERE slip_id = ?", (slip_id,)).fetchall():
+                conn.execute(
+                    "INSERT INTO stock_entries (timestamp, brand, kind, change, slip_id) VALUES (?, ?, ?, ?, ?)",
+                    (_now(), brand, row[0], sign * n, slip_id))
+            conn.execute("UPDATE slips SET status = 'DONE', closed_at = ? WHERE id = ?", (_now(), slip_id))
+
+    def cancel_slip(self, slip_id):
+        """Nothing was billed, so any bags already seen become unexplained."""
+        with self._write() as conn:
+            conn.execute("UPDATE slips SET status = 'CANCELLED', closed_at = ? WHERE id = ? AND status = 'OPEN'",
+                         (_now(), slip_id))
+
+    def get_slips(self, day=None, status=None, limit=-1):
+        """Newest first: [{id, kind, party, status, opened_at, lines, billed, seen}, ...]"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, party, status, opened_at FROM slips "
+                "WHERE opened_at LIKE ? AND status LIKE ? ORDER BY id DESC LIMIT ?",
+                ((day or "") + "%", status or "%", limit)).fetchall()
+            slips = []
+            for slip_id, kind, party, state, opened_at in rows:
+                lines = dict(conn.execute(
+                    "SELECT brand, quantity FROM slip_lines WHERE slip_id = ?", (slip_id,)).fetchall())
+                seen = dict(conn.execute(
+                    "SELECT event_type, COUNT(*) FROM inventory_events WHERE slip_id = ? GROUP BY event_type",
+                    (slip_id,)).fetchall())
+                net_out = seen.get("OUT", 0) - seen.get("IN", 0)  # a bag carried back cancels out
+                slips.append({
+                    "id": slip_id, "kind": kind, "party": party, "status": state, "opened_at": opened_at,
+                    "lines": lines, "billed": sum(lines.values()),
+                    "seen": net_out if kind == "SALE" else -net_out})
+        return slips
+
+    def get_open_slip(self):
+        slips = self.get_slips(status="OPEN")
+        return slips[0] if slips else None

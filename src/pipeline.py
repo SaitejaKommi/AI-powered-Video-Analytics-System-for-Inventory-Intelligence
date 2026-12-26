@@ -42,7 +42,7 @@ class Pipeline:
         self.counter = LineCrossingCounter(crossing["line"], crossing["in_direction"])
         self.anomaly = AnomalyDetector(
             self.db, self.notifier, self.target, parse_hours(alerts["business_hours"]),
-            alerts["cooldown_seconds"], alerts["vanish_after_seconds"])
+            alerts["cooldown_seconds"], alerts["vanish_after_seconds"], alerts["camera_offline_seconds"])
 
     @property
     def detector(self):
@@ -61,7 +61,8 @@ class Pipeline:
         crossings = self.counter.update(targets, (w, h))
         for obj_id, direction in crossings:
             stock = self.db.record_movement(obj_id, direction)
-            logger.info(f"{self.target} #{obj_id} {direction}, stock now {stock}")
+            logger.info(f"{self.target} #{obj_id} {direction}, camera count now {stock}")
+            self.anomaly.check_slip(obj_id, direction, self.db.get_open_slip())
         self.anomaly.evaluate(tracks, crossings)
         return tracks, crossings
 
@@ -103,7 +104,9 @@ class Pipeline:
                     if self._source.finished:
                         logger.info("Video file finished")
                         break
+                    self.anomaly.check_camera(self._source.connected)
                     continue
+                self.anomaly.check_camera(True)
                 tracks, _ = self.process(frame)
                 self._latest = (frame, tracks)
                 self.fps = 0.9 * self.fps + 0.1 / max(time.monotonic() - started, 1e-6)

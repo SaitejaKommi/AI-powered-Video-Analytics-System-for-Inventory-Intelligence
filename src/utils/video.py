@@ -106,7 +106,7 @@ def open_source(source):
 
 
 def annotate(frame, tracks, line, in_direction, stock):
-    """Draw boxes, the counting line and the stock figure on a copy of the frame."""
+    """Draw boxes, the counting line and the camera count on a copy of the frame."""
     frame = frame.copy()
     h, w = frame.shape[:2]
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -127,6 +127,6 @@ def annotate(frame, tracks, line, in_direction, stock):
     cv2.arrowedLine(frame, mid, tip, (0, 0, 255), 2, tipLength=0.3)
     cv2.putText(frame, "IN", (tip[0] + 5, tip[1] - 8), font, 0.6, (0, 0, 255), 2, cv2.LINE_AA)
 
-    cv2.rectangle(frame, (0, 0), (170, 32), (0, 0, 0), -1)
-    cv2.putText(frame, f"Stock: {stock}", (8, 23), font, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.rectangle(frame, (0, 0), (190, 32), (0, 0, 0), -1)
+    cv2.putText(frame, f"Camera: {stock}", (8, 23), font, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
     return frame

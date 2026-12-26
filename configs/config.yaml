@@ -34,6 +34,7 @@ alerts:
   # Set to null to disable.
   business_hours: ["08:00", "20:00"]
   cooldown_seconds: 300    # Minimum gap between two alerts of the same type
+  camera_offline_seconds: 120   # Alert if the camera gives no video for this long. 0 = off
   # Alert if an item counted IN disappears for this long without going OUT.
   # 0 = off. Stacked bags get hidden during normal work, so only turn this on
   # for a camera that can always see every stored bag.
