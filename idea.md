@@ -20,7 +20,7 @@ In traditional cement retail stores and warehouses, inventory management is high
 This project implements an edge-computing AI system that serves as the single source of truth for inventory. By analyzing a single CCTV stream mounted at the storage room entrance, it automates stock tallying and alert logging.
 
 ### 1. Automated Counting & Tracking
-* **Computer Vision Core**: The pipeline utilizes custom-trained **YOLOv8** object detection to locate cement bags.
+* **Computer Vision Core**: The pipeline is designed for a custom-trained **YOLOv8** model that locates cement bags (not trained yet).
 * **Temporal Association**: **ByteTrack** ensures that once a bag is detected, it is assigned a persistent tracking ID that follows it across frames, preventing multiple counts for a single bag.
 * **Tripwire Logic**: A spatial line-crossing boundary checks the trajectory of tracking IDs to determine directionality:
   * **IN**: Increment the inventory ledger (workers bringing bags into storage).
@@ -33,10 +33,11 @@ This project implements an edge-computing AI system that serves as the single so
   * A chronological timeline of suspicious event logs.
 
 ### 3. Smart Threat Detection (Anomaly Alerts)
-* **Vanishing Object Detection**: If a cement bag is detected inside the storage zone and suddenly disappears from tracking *without* crossing the exit tripwire, the system flags a "Missing Object" anomaly.
-* **SMTP Notification**: The anomaly engine queues a secure threat event in the local SQLite database and dispatches email alerts to the owner.
+* **After-Hours Detection**: Outside business hours, a person on camera or any stock movement raises an alert.
+* **Vanishing Object Detection (optional, off by default)**: Flags a bag that disappears from storage *without* crossing the exit tripwire. Only suitable for a camera that can always see every stored bag.
+* **SMTP Notification**: The anomaly engine records the event in the local SQLite database and dispatches email alerts to the owner.
 
 ### 4. Edge-Grade Resilience (Phase 1 Target)
-* **Zero Frame-Drop Database**: Uses an asynchronous thread pool to write to SQLite, ensuring disk latency never blocks the frame analyzer.
+* **Transactional Ledger**: Each movement is written immediately in one SQLite transaction (about a millisecond), so none are lost on shutdown.
 * **Write-Ahead Logging (WAL)**: Ensures the database is crash-resilient and never locks or corrupts during sudden power outages or concurrent Streamlit dashboard refreshes.
-* **Auto-Reconnect**: Survives physical network/CCTV drops by retrying connections gracefully in the background.
+* **Auto-Reconnect**: Survives network, CCTV and power drops by retrying until the camera returns.

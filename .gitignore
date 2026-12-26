@@ -18,7 +18,7 @@ __pycache__/
 htmlcov/
 
 # Models and data outputs
-models/yolov8/*.pt
+models/yolov8/
 outputs/
 data/videos/*.mp4
 data/videos/*.avi
@@ -40,8 +40,11 @@ runs/
 
 # Configuration and Database
 *.db
+*.db-wal
+*.db-shm
 
 # Environment Variables
 .env
 .env.*
 !.env.example
+camera_check.jpg

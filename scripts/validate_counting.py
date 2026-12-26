@@ -1,128 +1,78 @@
-import cv2
+"""
+Run the real pipeline over a recorded clip and compare it with a hand count.
+
+    python scripts/validate_counting.py clip.mp4 --expect-in 12 --expect-out 3 --output checked.mp4
+
+Uses a temporary database, so your real stock is not touched.
+Exits with 1 if the counts do not match.
+"""
+import argparse
 import sys
-import os
-import yaml
+import tempfile
+from pathlib import Path
 
-# Dynamically link the existing architecture exactly as asked (no duplicating code)
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.detection.detector import YOLODetector
-from src.tracking.tracker import ObjectTracker
-from src.counting.counter import LineCrossingCounter
-from src.utils.video import VideoStream, draw_detections, draw_line_and_count
+import cv2
 
-def load_config():
-    with open("configs/config.yaml", 'r') as file:
-        return yaml.safe_load(file)
+from src.pipeline import Pipeline
+from src.utils.config import load_config
+from src.utils.video import FileSource, annotate
 
-def run_debug_validation():
-    print("\n==================================")
-    print("🚀 INITIATING COUNTING DIAGNOSTICS")
-    print("==================================\n")
-    
-    config = load_config()
-    
-    # 1. VERIFY VIDEO INPUT
-    video_source = "data/samples/test_video.mp4"
-    if not os.path.exists(video_source):
-        print(f"❌ ERROR: Video file not found at {video_source}")
-        return
-        
-    print(f"✅ Video source confirmed: {video_source}")
-    stream = VideoStream(source=video_source)
-    
-    # Initialize Core Pipelines strictly from architecture configuration
-    detector = YOLODetector(
-        model_path=config['model']['path'],
-        target_classes=config['classes']['allowed_classes'],
-        class_names=config['classes']['names'],
-        conf_threshold=config['model']['confidence_threshold']
-    )
-    
-    tracker = ObjectTracker(
-        track_thresh=config['tracking']['track_thresh'],
-        track_buffer=config['tracking']['track_buffer']
-    )
-    
-    counter = LineCrossingCounter(
-        vector_config=config['line_crossing']['vector'],
-        target_class="Person",
-        db_path=":memory:" # Use in-memory SQLite to prevent polluting actual logs
-    )
-    
-    print("\n✅ Pipelines Mounted. Executing Frame Loop...\n")
 
-    frame_skip = 3 # Process 1 frame, skip 3 to speed up CPU inference
-    frame_idx = 0
-    
-    while True:
-        ret, frame = stream.read()
-        if not ret:
-            print("\n✅ End of Video Source gracefully reached.")
-            break
-            
-        frame_idx += 1
-        
-        # Skip logic to artificially speed up slow CPU environments
-        if frame_idx % frame_skip != 0:
-            continue
-            
-        print(f"\n--- [FRAME {frame_idx}] ---")
-        
-        # 2. DETECTION VALIDATION
-        detections = detector.detect(frame)
-        print(f"🔍 YOLO Detections: {len(detections)}")
-        
-        # 3. TRACKING VALIDATION
-        tracked_detections = tracker.update(frame, detections)
-        active_ids = [d['id'] for d in tracked_detections]
-        print(f"🔗 Tracked Targets: {len(tracked_detections)} | IDs: {active_ids}")
-        
-        # Log exact feet coordinates so user knows where polygons need to be!
-        for det in tracked_detections:
-            x1, y1, x2, y2 = det["bbox"]
-            feet_x = int((x1 + x2) / 2)
-            feet_y = int(y2)
-            print(f"   📍 Person {det['id']} Feet Coordinate: [X: {feet_x}, Y: {feet_y}]")
-            
-        # Store internal state pre-update to diff changes clearly
-        previous_count = counter.current_count
-        previous_states = dict(counter.object_states)
-        
-        # 4. COUNTING VALIDATION
-        current_count = counter.update(tracked_detections)
-        
-        # Manually extract the transitions explicitly for the console
-        for det in tracked_detections:
-            obj_id = det["id"]
-            if obj_id is None: continue
-            
-            p_zone = previous_states.get(obj_id, "Outside")
-            c_zone = counter.object_states.get(obj_id, "Outside")
-            
-            if p_zone != c_zone:
-                print(f"   ⚠️ ZONE TRANSITION -> Person {obj_id} walked from '{p_zone}' to '{c_zone}'")
-                
-        if current_count != previous_count:
-             print(f"   📈 COUNT UPDATED -> {previous_count} changed to {current_count}")
-             
-        # 5. DEBUG SUPPORT VISUALIZATION
-        annotated_frame = draw_detections(frame, tracked_detections)
-        annotated_frame = draw_line_and_count(annotated_frame, config['line_crossing']['vector'], current_count, "Person")
-        
-        # Visual Debug output
-        annotated_frame = cv2.resize(annotated_frame, (800, 600))
-        cv2.imshow("Proxy Test Diagnostics (Optimized)", annotated_frame)
-        
-        # Speed up opencv delay
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            print("\n❌ Execution manually terminated.")
-            break
+class NoNotifier:
+    def notify(self, *args):
+        pass
 
-    # 6. ERROR HANDLING
-    stream.release()
-    cv2.destroyAllWindows()
-    print("\n✅ Validations complete.\n")
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("video")
+    parser.add_argument("--expect-in", type=int)
+    parser.add_argument("--expect-out", type=int)
+    parser.add_argument("--output", help="save an annotated video here")
+    parser.add_argument("--every", type=int, default=1, help="process 1 frame in N, to mimic a slower machine")
+    args = parser.parse_args()
+
+    cfg = load_config()
+    cfg["alerts"]["business_hours"] = None
+    crossing = cfg["line_crossing"]
+    source = FileSource(args.video)
+    fps = source.cap.get(cv2.CAP_PROP_FPS) or 25
+    writer = None
+    totals = {"IN": 0, "OUT": 0}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg["database"]["path"] = str(Path(tmp) / "validate.db")
+        pipeline = Pipeline(cfg, notifier=NoNotifier())
+        index = 0
+        while (frame := source.read()) is not None:
+            index += 1
+            if index % args.every:
+                continue
+            tracks, crossings = pipeline.process(frame)
+            for obj_id, direction in crossings:
+                totals[direction] += 1
+                print(f"{index / fps:7.1f}s  #{obj_id} {direction}")
+            if args.output:
+                if writer is None:
+                    size = (frame.shape[1], frame.shape[0])
+                    writer = cv2.VideoWriter(
+                        args.output, cv2.VideoWriter_fourcc(*"mp4v"), fps / args.every, size)
+                writer.write(annotate(frame, tracks, crossing["line"], crossing["in_direction"],
+                                      totals["IN"] - totals["OUT"]))
+        source.release()
+        if writer:
+            writer.release()
+
+    print(f"\n{index} frames. IN: {totals['IN']}  OUT: {totals['OUT']}")
+    ok = True
+    for direction, expected in (("IN", args.expect_in), ("OUT", args.expect_out)):
+        if expected is not None and expected != totals[direction]:
+            print(f"MISMATCH {direction}: expected {expected}, got {totals[direction]}")
+            ok = False
+    return 0 if ok else 1
+
 
 if __name__ == "__main__":
-    run_debug_validation()
+    sys.exit(main())

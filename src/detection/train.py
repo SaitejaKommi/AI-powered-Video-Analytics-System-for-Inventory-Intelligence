@@ -1,79 +1,55 @@
-import os
+"""
+Train a bag detector.
+
+    python src/detection/train.py
+    python src/detection/train.py --data path/to/roboflow_export/data.yaml
+"""
+import argparse
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import yaml
 from ultralytics import YOLO
 
-# Ensure src module access
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.utils.config import load_config, resolve_path
 from src.utils.logger import logger
 
-def validate_dataset_exists(images_path):
-    """
-    Validate that the dataset directory contains data.
-    """
-    if not os.path.exists(images_path):
-        return False
-        
-    # Check if there are any files in the train folder
-    files = os.listdir(images_path)
-    return len(files) > 0
 
-def load_config(config_path):
-    """Load YAML configuration."""
-    try:
-        with open(config_path, 'r') as file:
-            return yaml.safe_load(file)
-    except Exception as e:
-        logger.error(f"Failed to load config file: {e}")
-        sys.exit(1)
+def check_dataset(data_yaml):
+    """The default dataset.yaml needs images in place. Other exports are checked by Ultralytics."""
+    with open(data_yaml, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    root = Path(resolve_path(data.get("path", Path(data_yaml).parent)))
+    for split in ("train", "val"):
+        folder = root / data[split]
+        if not folder.is_dir() or not any(p.suffix.lower() in (".jpg", ".jpeg", ".png") for p in folder.iterdir()):
+            raise SystemExit(f"No {split} images in {folder}. Add labelled images first (see Readme.md).")
+
 
 def main():
-    config_path = "configs/config.yaml"
-    logger.info("Initializing Custom YOLOv8 Training Pipeline...")
-    
-    config = load_config(config_path)
-    train_cfg = config.get("training", {})
-    
-    if not train_cfg:
-        logger.error("No 'training' block found in config.yaml.")
-        sys.exit(1)
-        
-    data_yaml = train_cfg.get("data_yaml", "configs/dataset.yaml")
-    epochs = train_cfg.get("epochs", 50)
-    batch_size = train_cfg.get("batch_size", 16)
-    img_size = train_cfg.get("img_size", 640)
-    project_dir = train_cfg.get("project_dir", "models/yolov8")
-    name = train_cfg.get("name", "custom_model")
-    
-    # Standard base model to initialize weights
-    base_model = "yolov8n.pt"
-    
-    # 1. Validation Phase
-    train_images_path = os.path.join("data", "dataset", "images", "train")
-    if not validate_dataset_exists(train_images_path):
-         logger.error(f"No training images found in '{train_images_path}'!")
-         logger.error("Please drop your annotated image dataset into the training folders before launching.")
-         sys.exit(1)
-         
-    # 2. Training Phase
-    logger.info(f"Loading Base Model ({base_model})...")
-    model = YOLO(base_model)
-    
-    logger.info(f"Starting training run '{name}' for {epochs} epochs...")
-    try:
-        results = model.train(
-            data=data_yaml,
-            epochs=epochs,
-            batch=batch_size,
-            imgsz=img_size,
-            project=project_dir,
-            name=name,
-            exist_ok=True # Allows resume/overwrite
-        )
-        logger.info(f"Training completed successfully! Saved to {project_dir}/{name}/weights/best.pt")
-    except Exception as e:
-        logger.error(f"Training failed: {e}")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--data", help="dataset YAML, overrides training.data_yaml")
+    parser.add_argument("--epochs", type=int)
+    args = parser.parse_args()
+
+    cfg = load_config()["training"]
+    data_yaml = str(Path(args.data).resolve()) if args.data else resolve_path(cfg["data_yaml"])
+    if not args.data:
+        check_dataset(data_yaml)
+
+    base = Path(resolve_path(cfg["base_model"]))
+    base.parent.mkdir(parents=True, exist_ok=True)
+    model = YOLO(str(base))
+    model.train(
+        data=data_yaml, epochs=args.epochs or cfg["epochs"], batch=cfg["batch_size"], imgsz=cfg["img_size"],
+        project=resolve_path(cfg["project_dir"]), name=cfg["name"], exist_ok=True)
+
+    best = Path(model.trainer.best)
+    logger.info(f"Done. In configs/config.yaml set model.path to: {best}")
+    logger.info(f"and counting.target_class to one of: {', '.join(YOLO(str(best)).names.values())}")
+
 
 if __name__ == "__main__":
     main()

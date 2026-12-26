@@ -1,64 +1,56 @@
+import tempfile
+from pathlib import Path
+
+import yaml
 from ultralytics import YOLO
-import numpy as np
+
 from src.utils.logger import logger
 
-class YOLODetector:
-    def __init__(self, model_path, target_classes=None, class_names=None, conf_threshold=0.5):
-        """
-        Initialize the YOLOv8 detector using configuration parameters.
-        
-        Args:
-            model_path (str): Path to the YOLOv8 weights file.
-            target_classes (list): List of class IDs to detect. If None, detects all.
-            class_names (dict): Mapping of class ID to string label.
-            conf_threshold (float): Minimum confidence threshold.
-        """
-        self.model_path = model_path
-        logger.info(f"Loading YOLOv8 model from {model_path}...")
-        self.model = YOLO(model_path)
-        logger.info("Model loaded successfully.")
-        
-        self.target_classes = target_classes
-        self.class_names = class_names if class_names else {}
-        self.conf_threshold = conf_threshold
 
-    def detect(self, frame):
-        """
-        Perform object detection on a single frame and return tracking-ready structured data.
+class DetectorTracker:
+    """YOLO detection plus Ultralytics' built-in ByteTrack."""
 
-        Args:
-            frame (numpy.ndarray): The input video frame.
+    def __init__(self, model_path, target_class, tracking, img_size=640):
+        Path(model_path).parent.mkdir(parents=True, exist_ok=True)
+        self.model = YOLO(model_path)  # official weights download on first use
+        self.names = self.model.names
+        self.img_size = img_size
 
-        Returns:
-            list: List of dictionaries containing structured detection data.
-        """
-        results = self.model(frame, classes=self.target_classes, verbose=False)
-        
-        detections = []
-        for result in results:
-            boxes = result.boxes
-            for box in boxes:
-                conf = float(box.conf[0].cpu().numpy())
-                
-                # Apply confidence threshold
-                if conf < self.conf_threshold:
-                    continue
-                    
-                # Bounding box coordinates
-                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
-                
-                # Class mapping
-                cls_id = int(box.cls[0].cpu().numpy())
-                label = self.class_names.get(cls_id, f"Class_{cls_id}")
-                
-                # Tracking-ready output format
-                detection = {
-                    "id": None,                 # Placeholder for DeepSORT later
-                    "label": label,
-                    "bbox": [int(x1), int(y1), int(x2), int(y2)],
-                    "confidence": conf
-                }
-                
-                detections.append(detection)
-                
-        return detections
+        ids = {name.lower(): i for i, name in self.names.items()}
+        if target_class.lower() not in ids:
+            known = ", ".join(list(self.names.values())[:10])
+            raise ValueError(
+                f"Model {Path(model_path).name} cannot detect '{target_class}'. It knows: {known}"
+                f"{', ...' if len(ids) > 10 else ''}. Train a model or change counting.target_class.")
+        self.target = self.names[ids[target_class.lower()]]
+        # People are tracked too when the model knows them, for after-hours alerts.
+        self.class_ids = sorted({ids[target_class.lower()]} | ({ids["person"]} if "person" in ids else set()))
+
+        self.low_thresh = tracking["low_thresh"]
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            yaml.safe_dump({
+                "tracker_type": "bytetrack",
+                "track_high_thresh": tracking["high_thresh"],
+                "track_low_thresh": tracking["low_thresh"],
+                "new_track_thresh": tracking["new_track_thresh"],
+                "track_buffer": tracking["track_buffer"],
+                "match_thresh": tracking["match_thresh"],
+                "fuse_score": True,
+            }, f)
+        self.tracker_yaml = f.name
+        logger.info(f"Model {Path(model_path).name} ready, counting '{self.target}'")
+
+    def track(self, frame):
+        """Returns [{"id", "label", "bbox", "confidence"}, ...]."""
+        # conf must be as low as ByteTrack's second pass, or it never sees weak boxes.
+        result = self.model.track(
+            frame, persist=True, tracker=self.tracker_yaml, conf=self.low_thresh,
+            classes=self.class_ids, imgsz=self.img_size, verbose=False)[0]
+        boxes = result.boxes
+        if boxes is None or boxes.id is None:
+            return []
+        return [
+            {"id": int(i), "label": self.names[int(c)], "bbox": box, "confidence": float(conf)}
+            for i, c, box, conf in zip(
+                boxes.id.tolist(), boxes.cls.tolist(), boxes.xyxy.tolist(), boxes.conf.tolist())
+        ]
