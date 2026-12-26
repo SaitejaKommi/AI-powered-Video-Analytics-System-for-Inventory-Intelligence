@@ -48,3 +48,4 @@ runs/
 .env.*
 !.env.example
 camera_check.jpg
+clips/
