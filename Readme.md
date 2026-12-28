@@ -2,7 +2,7 @@
 
 Shows a cement shop owner the stock of every brand, and whether the bags that left the godown match the bills. Uses the shop's existing CCTV camera (gCMOB / CP Plus or any RTSP camera) and runs on a normal laptop.
 
-> **Status:** camera, tracking, counting, ledger and alerts work. There is **no trained cement bag model yet**. With the stock YOLOv8n weights the app counts people, as a demo. See [Train the bag model](#3-train-the-bag-model).
+> **Status:** `configs/config.yaml` points to a trial bag model (`models/yolov8/cement_bag_trial.pt`, not in git) trained on 11 carried bags from one camera on one morning. On three unseen clips it counted 9 bags against a hand count of 8, and saw none of about 4 dragged bags. Do not rely on it for stock yet.
 
 ## Daily use
 

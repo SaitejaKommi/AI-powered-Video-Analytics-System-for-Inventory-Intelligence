@@ -1,15 +1,15 @@
 # Restart the app after editing this file.
 
 model:
-  # Stock YOLOv8n is a DEMO: it knows people, not cement bags.
-  # After training, use: models/yolov8/cement_bag_model/weights/best.pt
-  path: "models/yolov8/yolov8n.pt"
+  # TRIAL bag model: trained on 11 carried bags from CAM 3 on one morning.
+  # It does not know people. For the people demo use models/yolov8/yolov8n.pt
+  # with target_class "person".
+  path: "models/yolov8/cement_bag_trial.pt"
   img_size: 640
 
 counting:
   # Must be a class name the model knows (case-insensitive).
-  # After training, change to "Cement Bag".
-  target_class: "person"
+  target_class: "cement bag"
 
 video:
   # Webcam number or video file. Ignored if CAMERA_URL or DVR_HOST is set in .env.
@@ -17,8 +17,8 @@ video:
 
 line_crossing:
   # Counting line [x1, y1, x2, y2] as fractions of the frame (0.0 - 1.0), so it
-  # works at any resolution. [0.5, 0, 0.5, 1] is a vertical line in the middle.
-  line: [0.5, 0.0, 0.5, 1.0]
+  # works at any resolution. This one is for CAM 3: bags leave to the left.
+  line: [0.45, 0.0, 0.45, 1.0]
   # Direction of travel that means "into storage": left, right, up or down.
   in_direction: "right"
 
@@ -32,7 +32,7 @@ tracking:
 alerts:
   # Outside these hours, a person on camera or any stock movement raises an alert.
   # Set to null to disable.
-  business_hours: ["08:00", "20:00"]
+  business_hours: ["09:00", "20:00"]
   cooldown_seconds: 300    # Minimum gap between two alerts of the same type
   camera_offline_seconds: 120   # Alert if the camera gives no video for this long. 0 = off
   # Alert if an item counted IN disappears for this long without going OUT.
