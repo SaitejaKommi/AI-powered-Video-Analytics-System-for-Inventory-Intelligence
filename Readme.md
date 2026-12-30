@@ -111,6 +111,7 @@ It uses a temporary database and exits with 1 on a mismatch. Add `--every 3` to 
 
 ## Known limits
 
+- **Use the HD stream.** On two clips with 7 real bags, HD counted 8 and a 704x576 copy counted 11. Keep `DVR_SUBTYPE="0"`.
 - **Speed matters.** On a 10 fps test clip, processing every frame found 29 crossings, every 2nd frame 25, and every 3rd frame 17. Stay above about 8 frames/s.
 - **Bags must be visible.** Two bags stacked on a shoulder count as two only if the model can see both.
 - **The camera count drifts.** A missed bag looks the same as a stolen one, so treat a difference as a reason to check, not as proof. A stock count resets it.
