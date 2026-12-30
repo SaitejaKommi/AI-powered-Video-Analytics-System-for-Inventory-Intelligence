@@ -176,7 +176,9 @@ const pages = {
     const choice = (mode, title, text) => `<button data-do="mode" data-mode="${mode}" aria-pressed="${c.mode === mode}"><b>${title}</b><span>${text}</span></button>`;
     return `<section><h2>Camera</h2><p class="${cameraText().bad ? "bad" : ""}">${cameraText().long}</p>
       ${c.slow ? '<p class="wait">This computer is slow for the video, so some bags may be missed.</p>' : ""}</section>
-      ${c.running ? '<section><img class="picture" id="picture" alt="Live picture from the shop camera"></section>' : ""}
+      ${c.running ? '<section><img class="picture" id="picture" alt="Live picture from the shop camera"><br><div class="top"><p>'
+        + (c.line_drawn ? "Bags are counted when they cross the red line." : '<span class="wait">Check that the red line goes across the doorway.</span>')
+        + '</p><button class="plain" data-do="line">Move the red line</button></div></section>' : ""}
       <section><h3>When should it count?</h3><br><div class="choices">
         ${choice("always", "Always", "Best. It rests by itself when nothing moves.")}
         ${c.hours ? choice("hours", "Shop hours only", `${clock(`2000-01-01 ${c.hours[0]}:00`)} to ${clock(`2000-01-01 ${c.hours[1]}:00`)}. Night is not watched.`) : ""}
@@ -265,6 +267,7 @@ const readLines = (form) => Object.fromEntries([...form.querySelectorAll("[data-
 
 /** save(form) sends the form. watch(form) runs on every change. */
 function openSheet(html, save, watch) {
+  sheet.classList.remove("wide");
   sheet.innerHTML = `<form novalidate>${html}<p class="error" role="alert"></p>
     <div class="row"><button class="main">Save</button><button type="button" class="quiet" data-close>Close</button></div></form>`;
   const form = $("form", sheet), button = $(".main", form);
@@ -366,6 +369,23 @@ const actions = {
   cancel(button) {
     confirmSheet("Cancel this order?", state.open.seen ? `${bags(state.open.seen)} already moved. You will be asked for their name.` : "No bags have moved yet.",
       "Yes, cancel it", () => api(`orders/${button.dataset.id}/cancel`, {}));
+  },
+
+  async line() {
+    const [start, answer] = await Promise.all([api("line"), fetch("/api/camera.jpg?plain=true")]);
+    if (answer.status !== 200) return toast("There is no picture yet. Turn the camera on and wait a few seconds.");
+    const photo = new Image();
+    photo.alt = "Still picture from the camera";
+    photo.src = URL.createObjectURL(await answer.blob());
+    await photo.decode();
+    let editor;
+    openSheet(`<div data-save="Save line"><h2>Set the red line</h2><p>Drag the two red circles so the line goes across the doorway. Every bag must cross it to leave.</p></div>
+      <div class="draw"><div></div></div><button type="button" class="plain" id="swap">Swap inside and outside</button>`,
+      async () => { await api("line", editor.value()); return "Line saved. Carry one bag out and check that it is counted once."; });
+    sheet.classList.add("wide");
+    $(".draw", sheet).prepend(photo);
+    editor = lineEditor($(".draw div", sheet), start, photo.naturalWidth, photo.naturalHeight);
+    $("#swap").addEventListener("click", editor.swap);
   },
 
   async mode(button) {

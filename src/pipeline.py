@@ -1,3 +1,5 @@
+import json
+import re
 import threading
 import time
 from datetime import datetime
@@ -7,11 +9,11 @@ import cv2
 from src.alerts.anomaly import AnomalyDetector
 from src.alerts.notifier import AlertManager
 from src.counting.counter import LineCrossingCounter
-from src.utils.config import parse_hours
+from src.utils.config import line_errors, parse_hours
 from src.utils.database import InventoryDatabase
 from src.utils.logger import logger
 from src.utils.motion import MotionGate
-from src.utils.video import annotate, open_source
+from src.utils.video import annotate, mask_credentials, open_source
 
 
 class Pipeline:
@@ -37,7 +39,7 @@ class Pipeline:
         self._thread = None
         self._source = None
         self._latest = None
-        self._snapshot = (None, None)
+        self._snapshots = {}  # plain or drawn on -> (frame and line it shows, JPEG)
         self._snapshot_lock = threading.Lock()
         self.fps = 0.0
         self.error = None
@@ -46,18 +48,43 @@ class Pipeline:
         self._retry_at = 0.0
         self._tick_lock = threading.Lock()
         self._scheduler = None
+        self._beat = time.monotonic()
+        self._load_line()
         self._reset()
 
     def _reset(self):
-        crossing, alerts = self.cfg["line_crossing"], self.cfg["alerts"]
+        alerts = self.cfg["alerts"]
         self.target = self.cfg["counting"]["target_class"]
-        self.counter = LineCrossingCounter(crossing["line"], crossing["in_direction"])
+        self.counter = LineCrossingCounter(*self.line)
         self.anomaly = AnomalyDetector(
             self.db, self.notifier, self.target, parse_hours(alerts["business_hours"]),
             alerts["cooldown_seconds"], alerts["vanish_after_seconds"], alerts["camera_offline_seconds"])
         # The vanished-item alert needs to see every stored bag all the time.
         rest = self.cfg["video"].get("rest_when_still", True) and not alerts["vanish_after_seconds"]
         self.gate = MotionGate() if rest else None
+
+    # --- counting line ---
+
+    @property
+    def _line_key(self):
+        """A line belongs to one camera view, so another DVR channel starts without one."""
+        return "line:" + re.sub(r"[?&]subtype=\d+", "", mask_credentials(self.cfg["video"]["source"]))
+
+    def _load_line(self):
+        saved = json.loads(self.db.get_setting(self._line_key) or "null")
+        crossing = saved or self.cfg["line_crossing"]
+        self.line_drawn = saved is not None
+        self.line = (crossing["line"], crossing["in_direction"])
+
+    def set_line(self, line, in_direction):
+        """Move the counting line. Takes effect on the next frame."""
+        errors = line_errors(line, in_direction)
+        if errors:
+            raise ValueError(errors[0])
+        self.db.set_setting(self._line_key, json.dumps({"line": line, "in_direction": in_direction}))
+        self.db.insert_alert("LINE_MOVED", None, "The counting line was moved")
+        self._load_line()
+        self.counter = LineCrossingCounter(*self.line)
 
     @property
     def detector(self):
@@ -88,6 +115,11 @@ class Pipeline:
         return self._thread is not None and self._thread.is_alive()
 
     @property
+    def frozen(self):
+        """The camera thread should come round about once a second, also without video."""
+        return self.running and time.monotonic() - self._beat > 180
+
+    @property
     def connected(self):
         return self._source is not None and self._source.connected
 
@@ -97,6 +129,7 @@ class Pipeline:
                 return
             self._stop.clear()
             self._latest = None
+            self._beat = time.monotonic()
             self.fps = 0.0
             self._reset()
             self._thread = threading.Thread(target=self._run, daemon=True, name="pipeline")
@@ -184,7 +217,7 @@ class Pipeline:
             self._source = open_source(self.cfg["video"]["source"])
             self.error = None
             while not self._stop.is_set():
-                started = time.monotonic()
+                started = self._beat = time.monotonic()
                 frame = self._source.read()
                 if frame is None:
                     if self._source.finished:
@@ -209,19 +242,19 @@ class Pipeline:
                 self._source.release()
                 self._source = None
 
-    def snapshot(self, max_width=960):
-        """Latest annotated frame as JPEG bytes, or None. Encoded once and shared by all tabs."""
-        latest = self._latest
+    def snapshot(self, plain=False, max_width=960):
+        """Latest frame as JPEG bytes, or None. Encoded once and shared by all tabs. plain: nothing drawn on it."""
+        latest, line = self._latest, self.line
         if latest is None:
             return None
         with self._snapshot_lock:
-            if self._snapshot[0] is not latest:
+            shown, jpeg = self._snapshots.get(plain, ((None, None), None))
+            if shown[0] is not latest or shown[1] is not line:
                 frame, tracks = latest
-                crossing = self.cfg["line_crossing"]
-                image = annotate(frame, tracks, crossing["line"], crossing["in_direction"])
+                image = frame if plain else annotate(frame, tracks, *line)
                 h, w = image.shape[:2]
                 if w > max_width:
                     image = cv2.resize(image, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_AREA)
                 jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
-                self._snapshot = (latest, jpeg)
-            return self._snapshot[1]
+                self._snapshots[plain] = ((latest, line), jpeg)
+            return jpeg
