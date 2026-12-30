@@ -58,6 +58,11 @@ class Count(BaseModel):
     lines: Lines
 
 
+class Line(BaseModel):
+    line: Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=4, max_length=4)]
+    in_direction: Literal["left", "right", "up", "down"]
+
+
 class CameraMode(BaseModel):
     mode: Literal["off", "always", "hours"]
 
@@ -99,6 +104,11 @@ def create_app(pipeline):
     @app.exception_handler(ValueError)
     async def bad_value(_, error):
         return JSONResponse({"detail": str(error)}, 400)
+
+    @app.get("/health")
+    def health():
+        """For run.py. Says nothing about the shop."""
+        return Response(status_code=503 if pipeline.frozen else 204)
 
     # --- sign in ---
 
@@ -151,6 +161,7 @@ def create_app(pipeline):
             "alerts": [{"time": t, "kind": kind, "text": text} for t, kind, _, text in db.get_recent_alerts(10)],
             "camera": {"mode": pipeline.mode, "running": pipeline.running, "connected": pipeline.connected,
                        "resting": pipeline.resting, "error": bool(pipeline.error), "hours": hours,
+                       "line_drawn": pipeline.line_drawn,
                        "slow": pipeline.connected and not pipeline.resting and 0.5 < pipeline.fps < 8},
         }
 
@@ -180,13 +191,21 @@ def create_app(pipeline):
                         headers={"Content-Disposition": "attachment; filename=orders.csv"})
 
     @app.get("/api/camera.jpg", dependencies=signed_in)
-    def camera_picture():
-        picture = pipeline.snapshot()
+    def camera_picture(plain: bool = False):
+        picture = pipeline.snapshot(plain)
         if picture is None:
             return Response(status_code=204)
         return Response(picture, media_type="image/jpeg")
 
+    @app.get("/api/line", dependencies=signed_in)
+    def line():
+        return {"line": pipeline.line[0], "in_direction": pipeline.line[1]}
+
     # --- changing ---
+
+    @app.post("/api/line", dependencies=signed_in)
+    def move_line(body: Line):
+        pipeline.set_line(body.line, body.in_direction)
 
     @app.post("/api/orders", dependencies=signed_in)
     def start_order(body: Order):

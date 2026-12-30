@@ -49,6 +49,25 @@ def camera_source(default, env=os.environ):
     return default
 
 
+def line_errors(line, direction):
+    """Problems with a counting line [x1, y1, x2, y2] in fractions of the picture."""
+    errors = []
+    line_ok = (
+        isinstance(line, list) and len(line) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in line)
+        and max(abs(line[0] - line[2]), abs(line[1] - line[3])) >= 0.05
+    )
+    if not line_ok:
+        errors.append("The line is too short or outside the picture. Use [x1, y1, x2, y2] from 0.0 to 1.0")
+    if direction not in DIRECTIONS:
+        errors.append(f"in_direction must be one of {', '.join(DIRECTIONS)}")
+    elif line_ok:
+        travels_along_line = line[0] == line[2] if direction in ("up", "down") else line[1] == line[3]
+        if travels_along_line:
+            errors.append(f"in_direction '{direction}' runs along the line, so nothing would ever cross it")
+    return errors
+
+
 def validate(cfg):
     errors = []
     if not isinstance(cfg, dict):
@@ -76,21 +95,7 @@ def validate(cfg):
     number("alerts", "camera_offline_seconds", 0)
 
     crossing = cfg.get("line_crossing") or {}
-    line = crossing.get("line")
-    direction = crossing.get("in_direction")
-    line_ok = (
-        isinstance(line, list) and len(line) == 4
-        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in line)
-        and line[:2] != line[2:]
-    )
-    if not line_ok:
-        errors.append("line_crossing.line must be [x1, y1, x2, y2] with values from 0.0 to 1.0")
-    if direction not in DIRECTIONS:
-        errors.append(f"line_crossing.in_direction must be one of {', '.join(DIRECTIONS)}")
-    elif line_ok:
-        travels_along_line = line[0] == line[2] if direction in ("up", "down") else line[1] == line[3]
-        if travels_along_line:
-            errors.append(f"in_direction '{direction}' runs along the line, so nothing would ever cross it")
+    errors += [f"line_crossing: {e}" for e in line_errors(crossing.get("line"), crossing.get("in_direction"))]
 
     try:
         parse_hours((cfg.get("alerts") or {}).get("business_hours"))

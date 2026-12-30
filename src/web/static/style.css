@@ -136,6 +136,14 @@ dialog form { padding: 22px 18px calc(18px + env(safe-area-inset-bottom)); displ
 .two button { min-height: 52px; border: 2px solid #97A4A9; border-radius: 10px; background: var(--white); font-weight: 600; }
 .two button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--white); }
 
+.draw { position: relative; margin: 6px 0; touch-action: none; user-select: none; }
+.draw img { display: block; width: 100%; }
+.draw div, .draw svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+dialog.wide { overflow-x: hidden; }
+.draw .area { fill: #17693B55; } .draw .edge { stroke: var(--white); stroke-width: 10; } .draw .cut { stroke: #E0121B; stroke-width: 5; }
+.draw circle { fill: #E0121B; stroke: var(--white); stroke-width: 4; cursor: grab; }
+.draw text { fill: var(--white); stroke: var(--ink); stroke-width: 5; paint-order: stroke; font-weight: 600; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+
 .login { max-width: 420px; margin: 7vh auto 0; padding: 0 18px 40px; display: grid; gap: 18px; }
 #toast { position: fixed; left: 50%; bottom: calc(var(--tabs) + 84px); transform: translateX(-50%); background: var(--ink); color: var(--white);
   padding: 12px 20px; border-radius: 10px; font-weight: 600; z-index: 9; width: max-content; max-width: 88vw; }
@@ -153,6 +161,7 @@ dialog form { padding: 22px 18px calc(18px + env(safe-area-inset-bottom)); displ
   .total .number { font-size: 120px; } .moves .number { font-size: 46px; } .moves { gap: 44px; }
   .piles { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } .pile svg { width: 116px; }
   dialog { margin: auto; border-radius: 18px; max-width: 540px; } dialog form { padding: 28px; }
+  dialog.wide { max-width: 860px; }
   .choices { grid-template-columns: repeat(3, 1fr); }
   .loading { padding: 26px 30px; }
   #toast { bottom: 36px; }

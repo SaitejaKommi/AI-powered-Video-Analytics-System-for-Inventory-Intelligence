@@ -33,7 +33,8 @@ Everything left of the dashboard runs in one background thread, so extra browser
 
 | Path | What it does |
 |---|---|
-| `app.py` | Starts everything |
+| `run.py` | Starts `app.py` and keeps it running |
+| `app.py` | The camera and the web page together |
 | `src/web/` | The owner's web page (`static/`), its API and the login |
 | `src/pipeline.py` | Connects all the parts, runs the background thread |
 | `src/detection/` | YOLO + ByteTrack wrapper, training script |
@@ -60,16 +61,26 @@ gCMOB is only the phone app. This project reads video straight from the DVR over
 
 1. Copy `.env.example` to `.env` and fill in `DVR_HOST`, `DVR_USER`, `DVR_PASSWORD` and `DVR_CHANNEL`. Use the DVR's own login.
 2. Run `python scripts/check_camera.py`. It saves `camera_check.jpg` with a grid on it.
-3. Read the doorway position off the grid, then set `line_crossing.line` and `in_direction` in `configs/config.yaml`.
+3. Start the dashboard, open *Camera*, turn it on and press *Move the red line*. Drag the line across the doorway and check which side is inside. The line is saved for that camera only, so set it again after changing `DVR_CHANNEL`. `line_crossing` in `configs/config.yaml` is only the starting position.
 
 Then double-click `start.bat`, or run:
 
 ```bash
 python scripts/set_login.py     # once: choose the email and password
-python app.py                   # http://localhost:8501
+python run.py                   # http://localhost:8501
 ```
 
 There is one login, for the owner. It stays signed in for 180 days on each device. Run `set_login.py` again to change it, which signs out every device.
+
+### Keeping it running
+
+`run.py` starts the app again if it crashes, or if it freezes for about 3 minutes. It writes to `logs/app.log`. Bags that move while it is down are not counted.
+
+On the shop computer:
+
+1. Double-click `autostart.bat` and press Y. The dashboard then starts whenever someone signs in to Windows.
+2. After a power cut the computer must also turn on by itself. Look for a setting like *Restore on AC power loss* in its BIOS, and set it to *On*. Many laptops do not have it.
+3. Windows stays awake while the app runs, but closing a laptop's lid can still put it to sleep. Set *Lid close action* to *Do nothing* in the power options.
 
 ### On his phone
 

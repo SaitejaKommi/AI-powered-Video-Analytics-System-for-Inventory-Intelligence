@@ -7,6 +7,7 @@ if not exist venv (
 )
 venv\Scripts\python.exe scripts\set_login.py --if-missing
 if errorlevel 1 goto end
-venv\Scripts\python.exe app.py
+venv\Scripts\python.exe run.py %*
+if not errorlevel 1 exit /b 0
 :end
 pause

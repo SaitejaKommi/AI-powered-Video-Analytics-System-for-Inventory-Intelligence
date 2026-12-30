@@ -108,3 +108,12 @@ def test_a_day_in_the_shop(client, db):
     assert "Ravi" in client.get("/api/orders.csv").text
     assert post("brands", brand="X", bags=-1).status_code == 422
     assert client.get("/api/sales?day=x").status_code == 422
+
+
+def test_moving_the_line(client):
+    assert client.get("/health").status_code == 204
+    good = {"line": [0.1, 0.6, 0.9, 0.6], "in_direction": "up"}
+    assert client.post("/api/line", json=good).status_code == 200
+    assert client.get("/api/line").json() == good and client.get("/api/state").json()["camera"]["line_drawn"]
+    assert client.post("/api/line", json={**good, "in_direction": "left"}).status_code == 400
+    assert client.post("/api/line", json={**good, "line": [0, 0, 2, 1]}).status_code == 422

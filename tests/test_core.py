@@ -473,3 +473,33 @@ def test_motion_gate_rests_and_wakes():
     bag = still.copy()
     bag[400:600, 500:700] = 160
     assert gate.active(bag)
+
+
+def test_drawn_line_is_kept_per_camera(db):
+    cfg = load_config()
+    cfg["video"]["source"] = "rtsp://admin:old@10.0.0.5:554/cam/realmonitor?channel=3&subtype=0"
+    p = Pipeline(cfg, detector=object(), db=db, notifier=Notifier())
+    assert not p.line_drawn
+    p.set_line([0.1, 0.6, 0.9, 0.65], "up")
+    assert walk(p.counter, 1, [500] * 20, np.linspace(100, 450, 20)) == ["OUT"]
+    with pytest.raises(ValueError, match="short"):
+        p.set_line([0.5, 0.5, 0.51, 0.5], "up")
+
+    def reopened(source):
+        other = copy.deepcopy(cfg)
+        other["video"]["source"] = source
+        return Pipeline(other, detector=object(), db=db, notifier=Notifier())
+
+    same = reopened("rtsp://admin:new@10.0.0.5:554/cam/realmonitor?channel=3&subtype=1")  # new password and stream
+    assert same.line == ([0.1, 0.6, 0.9, 0.65], "up")
+    assert not reopened("rtsp://admin:new@10.0.0.5:554/cam/realmonitor?channel=5&subtype=0").line_drawn
+
+
+def test_frozen_camera_thread_is_noticed(db):
+    p = Pipeline(load_config(), detector=object(), db=db, notifier=Notifier())
+    p._beat -= 1000
+    assert not p.frozen  # switched off is not frozen
+    p._thread = threading.current_thread()
+    assert p.frozen
+    p._beat = time.monotonic()
+    assert not p.frozen
