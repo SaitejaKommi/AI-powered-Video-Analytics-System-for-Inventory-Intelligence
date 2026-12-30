@@ -1,7 +1,0 @@
-[server]
-# The dashboard has no login, so keep the CCTV feed on this machine only.
-# Change to "0.0.0.0" only if you trust everyone on the shop Wi-Fi.
-address = "localhost"
-
-[browser]
-gatherUsageStats = false
