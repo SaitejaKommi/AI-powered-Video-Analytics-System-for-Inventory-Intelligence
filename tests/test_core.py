@@ -386,7 +386,7 @@ def test_shipped_config_is_valid_and_mistakes_are_caught():
 
 def test_dvr_url_escapes_password_and_is_masked():
     url = camera_source(0, {"DVR_HOST": "10.0.0.5", "DVR_PASSWORD": "p@ss#1", "DVR_CHANNEL": "3"})
-    assert url == "rtsp://admin:p%40ss%231@10.0.0.5:554/cam/realmonitor?channel=3&subtype=1"
+    assert url == "rtsp://admin:p%40ss%231@10.0.0.5:554/cam/realmonitor?channel=3&subtype=0"
     assert "p%40ss" not in mask_credentials(url)
     assert mask_credentials("rtsp://a:p@ss@h/x") == "rtsp://***@h/x"
     assert camera_source("0", {}) == 0

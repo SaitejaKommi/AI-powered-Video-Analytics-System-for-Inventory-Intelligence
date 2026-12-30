@@ -32,7 +32,10 @@ def main():
     print(f"Dashboard: {url}\nKeep this window open. Closing it stops the counting.")
     if "--no-browser" not in sys.argv:
         threading.Timer(2, webbrowser.open, [url]).start()
-    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+    try:
+        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+    except KeyboardInterrupt:  # Ctrl+C, after the camera has been stopped cleanly
+        print("Stopped.")
 
 
 if __name__ == "__main__":

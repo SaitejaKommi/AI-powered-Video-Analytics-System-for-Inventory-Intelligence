@@ -39,7 +39,7 @@ def camera_source(default, env=os.environ):
         return (
             f"rtsp://{user}:{password}@{env['DVR_HOST']}:{env.get('DVR_PORT') or 554}"
             f"/cam/realmonitor?channel={env.get('DVR_CHANNEL') or 1}"
-            f"&subtype={env.get('DVR_SUBTYPE') or 1}"
+            f"&subtype={env.get('DVR_SUBTYPE') or 0}"
         )
     if isinstance(default, str):
         if default.isdigit():
