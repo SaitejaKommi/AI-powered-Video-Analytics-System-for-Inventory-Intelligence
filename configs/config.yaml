@@ -1,41 +1,57 @@
-# Configuration for AI-powered Smart Inventory Surveillance System
+# Restart the app after editing this file.
 
 model:
-  path: "models/yolov8/yolov8n.pt"  # Update this to models/yolov8/cement_bag_model/weights/best.pt after training
-  confidence_threshold: 0.5         # Minimum confidence for detections
+  # TRIAL bag model: trained on 11 carried bags from CAM 3 on one morning.
+  # It does not know people. For the people demo use models/yolov8/yolov8n.pt
+  # with target_class "person".
+  path: "models/yolov8/cement_bag_trial.pt"
+  img_size: 640
 
-classes:
-  allowed_classes: [0, 1]           # Class IDs to process (0: person, 1: cement_bag)
-  names:
-    0: "Person"
-    1: "Cement Bag"
+counting:
+  # Must be a class name the model knows (case-insensitive).
+  target_class: "cement bag"
+  # With no bill open, a pause longer than this starts a new order in the live log.
+  order_gap_minutes: 5
 
 video:
-  source: 0                         # Can be 0 for webcam, or a path to a video file
-  display: true                     # Whether to display the video feed
+  # Webcam number or video file. Ignored if CAMERA_URL or DVR_HOST is set in .env.
+  source: 0
+  # Let the model rest while nothing moves. Saves most of the computer's work.
+  rest_when_still: true
+
+line_crossing:
+  # Counting line [x1, y1, x2, y2] as fractions of the frame (0.0 - 1.0), so it
+  # works at any resolution. This one is for CAM 3: bags leave to the left.
+  line: [0.45, 0.0, 0.45, 1.0]
+  # Direction of travel that means "into storage": left, right, up or down.
+  in_direction: "right"
+
+tracking:
+  new_track_thresh: 0.5    # Confidence needed to start tracking something new
+  high_thresh: 0.3         # First-pass matching
+  low_thresh: 0.1          # Second pass: keeps half-hidden bags on the same ID
+  track_buffer: 60         # Processed frames to remember a hidden object
+  match_thresh: 0.8
+
+alerts:
+  # Outside these hours, a person on camera or any stock movement raises an alert.
+  # Set to null to disable.
+  business_hours: ["09:00", "20:00"]
+  cooldown_seconds: 300    # Minimum gap between two alerts of the same type
+  camera_offline_seconds: 120   # Alert if the camera gives no video for this long. 0 = off
+  # Alert if an item counted IN disappears for this long without going OUT.
+  # 0 = off. Stacked bags get hidden during normal work, so only turn this on
+  # for a camera that can always see every stored bag.
+  vanish_after_seconds: 0
+
+database:
+  path: "data/inventory.db"
 
 training:
   data_yaml: "configs/dataset.yaml"
+  base_model: "models/yolov8/yolov8n.pt"
   epochs: 50
   batch_size: 16
   img_size: 640
   project_dir: "models/yolov8"
   name: "cement_bag_model"
-
-tracking:
-  track_thresh: 0.3         # ByteTrack threshold to maintain highly occluded tracks
-  track_buffer: 60          # Frames to keep the ID alive during physical occlusion
-  match_thresh: 0.8         # Geometrical IoU overlap tolerance
-
-line_crossing:
-  vector: [960, 0, 960, 2000] # Vertical screen splitting [x1, y1, x2, y2]
-
-counting:
-  target_class: "Person" # Change to "Cement Bag" later when in production
-
-database:
-  path: "data/inventory.db"
-
-alerts:
-  missing_frame_tolerance: 9000  # Wait this many frames before triggering a missing object alert (Set to ~5 minutes at 30fps to avoid false alarms)
-  sudden_drop_threshold: 2     # Count drop > 'X' rapidly (reserved for future use)

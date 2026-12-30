@@ -1,112 +1,127 @@
-# 🏭 AI-Powered Video Analytics System for Inventory Intelligence
+# Cement Godown Monitor
 
-A production-grade, highly resilient computer vision solution designed to automatically track inventory (cement bags) and personnel. Optimized for local edge deployments (e.g., shop-floor laptops) monitoring live CCTV streams in industrial environments.
+Shows a cement shop owner the stock of every brand, and whether the bags that left the godown match the bills. Uses the shop's existing CCTV camera (gCMOB / CP Plus or any RTSP camera) and runs on a normal laptop.
 
----
+> **Status:** `configs/config.yaml` points to a trial bag model (`models/yolov8/cement_bag_trial.pt`, not in git) trained on 11 carried bags from one camera on one morning. On unseen clips it counted 8 bags against a hand count of 7, and saw none of about 4 dragged bags. Do not rely on it for stock yet.
 
-## 🚀 Key Features
+## Daily use
 
-* **Real-Time Edge Detection & Tracking**: Combines **YOLOv8** object detection with **ByteTrack** multi-object tracking to persistently track moving targets across frames.
-* **Asynchronous Database Pipeline**: Employs a background daemon worker thread and queueing system (`queue.Queue`) for SQLite updates. This prevents disk I/O operations from blocking the main frame-processing loop.
-* **Database Resilience (WAL Mode)**: Configured with SQLite Write-Ahead Logging (`WAL`) and synchronous normal mode, eliminating database locks during concurrent reads/writes and protecting against corruption from power cuts.
-* **Fault-Tolerant Camera Auto-Reconnect**: Implements automated video stream recovery. If the CCTV or USB feed drops, the system sleeps and retries connecting up to 10 times without crashing the execution loop.
-* **UI Rate Decoupling**: Decouples the Streamlit UI refresh rate (~4 FPS) from the backend AI inference engine (30+ FPS), significantly lowering CPU usage and preventing thermal throttling on edge devices.
-* **Robust Configuration Validation**: Features a fail-fast YAML validation engine that inspects config files at boot to protect the pipeline from invalid geometry vectors, float boundaries, or typos.
+1. **Once:** under *Stock*, add each brand and its bags (UltraTech 200, Sagar 29, ...), then tap each brand to set its low-stock limit. Under *Camera*, choose *Always*.
+2. **Orders, either way:**
+   - *With a bill first:* press *New order*, enter the name and bags per brand before anything moves, then *Finish order* at the end. If 10 are billed and an 11th goes out, an alert is raised straight away.
+   - *Without a bill:* just load. The camera groups the bags into one order until there is a 5-minute pause (`counting.order_gap_minutes`). Then press *Add name* and enter who took it and which brands. Stock per brand changes at that point.
+3. **Any time:** *Home* shows all bags in the shop, stock by brand, and what needs attention. *Orders* shows each order with its time range, and every bag's exact time.
+4. **Closing time:** *Sales* shows the day's sale by brand. It is also emailed if `EMAIL_*` is set.
+5. **If a number is wrong:** tap the brand and correct it. Every correction is kept under *Stock*.
+6. **Every week or so:** count the whole godown under *Stock*. It shows which brand is short.
 
----
+The brand comes from the bill or from the owner; the camera only counts bags. So if 5 extra bags leave, the camera knows it was 5, and the next stock count shows which brand.
 
-## 📁 Directory Structure
+A bill entered before loading is the stronger check. Naming a load afterwards mostly repeats what the camera saw. Whoever takes the money should do it, not the worker who loads.
+
+The model rests while nothing moves (`video.rest_when_still`), so the camera can stay on day and night.
+
+## How it works
 
 ```text
-smart-inventory-analytics/
-├── configs/
-│   └── config.yaml          # System configuration file (thresholds, coordinates, classes)
-├── data/
-│   ├── inventory.db         # SQLite persistent database (automatically created)
-│   └── videos/              # Video storage folder
-├── models/
-│   └── yolov8/              # Place trained models here (e.g., yolov8n.pt)
-├── src/
-│   ├── alerts/              # Anomaly detection & email notification engine
-│   ├── counting/            # Line-crossing mathematical counting logic
-│   ├── detection/           # YOLOv8 class wrapper and inference orchestration
-│   ├── tracking/            # ByteTrack object tracking persistence
-│   └── utils/               # SQLite database client, logger, and video utilities
-├── scripts/
-│   └── validate_counting.py # Headless diagnostics utility for pipeline regression checks
-├── app.py                   # Streamlit production dashboard entry point
-├── requirements.txt         # Project dependencies
-└── README.md                # System documentation
+DVR (RTSP) -> camera thread -> YOLO + ByteTrack -> line crossing -> compare with bill -> dashboard
+              newest frame                             |
+              auto-reconnect                           +-> alerts (dashboard, email)
 ```
 
----
+Everything left of the dashboard runs in one background thread, so extra browser tabs do not double count and closing the tab does not stop counting.
 
-## ⚙️ Setup & Installation
+| Path | What it does |
+|---|---|
+| `app.py` | Starts everything |
+| `src/web/` | The owner's web page (`static/`), its API and the login |
+| `src/pipeline.py` | Connects all the parts, runs the background thread |
+| `src/detection/` | YOLO + ByteTrack wrapper, training script |
+| `src/counting/counter.py` | Line crossing |
+| `src/alerts/` | Extra bags, no bill, camera offline, after hours; email |
+| `src/utils/database.py` | Brand stock, bills, camera events |
+| `src/utils/` | Config, video, logging |
+| `scripts/check_camera.py` | Tests the DVR connection |
+| `scripts/validate_counting.py` | Compares counts with a hand count on a recorded clip |
 
-### 1. Prerequisite Environments
-Make sure Python 3.8+ and `pip` are installed on your machine.
+## 1. Install
 
-### 2. Create a Virtual Environment (Recommended)
+Python 3.10 or newer. On Windows, double-click `setup.bat` once, then `start.bat` to run. Or by hand:
+
 ```bash
 python -m venv venv
-
-# Activate on Linux/macOS:
-source venv/bin/activate
-
-# Activate on Windows (PowerShell):
-venv\Scripts\Activate.ps1
-```
-
-### 3. Install Dependencies
-```bash
+source venv/bin/activate        # Windows: venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
----
+## 2. Connect the camera
 
-## 🛠️ Configuration (`configs/config.yaml`)
+gCMOB is only the phone app. This project reads video straight from the DVR over the shop network, so the computer must be on the same Wi-Fi or LAN as the DVR.
 
-Manage the application behaviour dynamically via `configs/config.yaml`:
+1. Copy `.env.example` to `.env` and fill in `DVR_HOST`, `DVR_USER`, `DVR_PASSWORD` and `DVR_CHANNEL`. Use the DVR's own login.
+2. Run `python scripts/check_camera.py`. It saves `camera_check.jpg` with a grid on it.
+3. Read the doorway position off the grid, then set `line_crossing.line` and `in_direction` in `configs/config.yaml`.
 
-```yaml
-model:
-  path: "models/yolov8/yolov8n.pt"  # Path to YOLO weights
-  confidence_threshold: 0.5         # Minimum confidence for detection
+Then double-click `start.bat`, or run:
 
-classes:
-  allowed_classes: [0, 1]           # COCO IDs (0: Person, 1: Cement Bag proxy)
-
-video:
-  source: 0                         # CCTV stream url, video file path, or webcam ID
-
-tracking:
-  track_thresh: 0.3                 # ByteTrack detection association threshold
-  track_buffer: 60                  # Frame window to retain lost object IDs
-
-line_crossing:
-  vector: [960, 0, 960, 2000]       # Tripwire coordinates [x1, y1, x2, y2]
-```
-
----
-
-## 🖥️ Running the System
-
-### 1. Launch the Streamlit Dashboard (Production)
-The interactive dashboard handles live rendering, metrics overlays, logging ledgers, and database query streams:
 ```bash
-streamlit run app.py
+python scripts/set_login.py     # once: choose the email and password
+python app.py                   # http://localhost:8501
 ```
 
-### 2. Headless Diagnostic Validation
-Validate the detection, tracking, database queue, and line-crossing logic without launching a browser UI:
+There is one login, for the owner. It stays signed in for 180 days on each device. Run `set_login.py` again to change it, which signs out every device.
+
+### On his phone
+
+The dashboard only listens on this computer. Never forward its port, or the DVR's, on the router. Install Tailscale on this computer, sign in, then pick one:
+
+| | Who can reach the login page | On the phone |
+|---|---|---|
+| `tailscale serve --bg 8501` | Only the owner's own devices | Needs the Tailscale app |
+| `tailscale funnel --bg 8501` | Anyone who finds the link | Nothing to install |
+
+With `funnel`, the password is the only lock, so make it long and use it nowhere else. Both print an `https://...ts.net` link. Open it on the phone, then *Add to Home screen* gives it an icon like an app.
+
+The computer must stay on. Email alerts (`EMAIL_*` in `.env`) reach the owner without opening the dashboard.
+
+## 3. Train the bag model
+
+1. Export a few hours of footage from the storage door camera: day, evening, busy and quiet.
+2. Pull out frames: `ffmpeg -i clip.mp4 -vf fps=1 frames/%05d.jpg`
+3. Label every bag, including carried and half-hidden ones, in Roboflow, CVAT or Label Studio. Label people too, or after-hours person alerts will not work with the new model.
+4. Export in YOLOv8 format and train. A GPU (Google Colab is fine) is much faster than a laptop.
+
+   ```bash
+   python src/detection/train.py --data path/to/export/data.yaml
+   ```
+
+5. Set `model.path` and `counting.target_class` in `configs/config.yaml` to the values it prints.
+
+Keep validation clips from different days than the training clips, or the score will look better than reality.
+
+## 4. Check the accuracy
+
+Count a clip by hand, then:
+
 ```bash
-python scripts/validate_counting.py
+python scripts/validate_counting.py clip.mp4 --expect-in 12 --expect-out 3 --output checked.mp4
 ```
 
----
+It uses a temporary database and exits with 1 on a mismatch. Add `--every 3` to see how a slower machine would do.
 
-## 🛡️ Phase 1 Validation & Stability Status
+## Known limits
 
-The infrastructure modifications implemented in Phase 1 have been audited to ensure robust operation on local shop floor machines. For detailed verification logs and audit records, see:
-* [Phase 1 Validation Report](file:///C:/Users/kommi/.gemini/antigravity-ide/brain/21bbc0ad-9c1d-4fec-b344-2cff85482d64/phase1_validation_report.md)
-* [Phase 1 Readiness Checklist](file:///C:/Users/kommi/.gemini/antigravity-ide/brain/21bbc0ad-9c1d-4fec-b344-2cff85482d64/phase1_readiness_checklist.md)
+- **Speed matters.** On a 10 fps test clip, processing every frame found 29 crossings, every 2nd frame 25, and every 3rd frame 17. Stay above about 8 frames/s.
+- **Bags must be visible.** Two bags stacked on a shoulder count as two only if the model can see both.
+- **The camera count drifts.** A missed bag looks the same as a stolen one, so treat a difference as a reason to check, not as proof. A stock count resets it.
+- **One loading at a time.** Two customers loading together cannot be told apart. Two loading one after the other without a bill, with no 5-minute pause, are logged as one order.
+- **One door.** Bags leaving by a way this camera does not see are only found by a stock count.
+- **Computer access.** Someone who can use this computer can close the app or delete its database. Keep it locked.
+- **Vanished-item alerts are off by default.** Stacking hides bags during normal work, so each stored bag would raise a false alarm. Only turn it on for a camera that always sees every bag.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```

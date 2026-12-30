@@ -1,64 +1,40 @@
 import os
-import sys
 import smtplib
 import threading
+from datetime import datetime
 from email.message import EmailMessage
-from dotenv import load_dotenv
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.utils.logger import logger
 
-# Securely load environment keys
-load_dotenv()
 
 class AlertManager:
-    def __init__(self):
-        """Notification Dispatch Engine natively isolated from CV logic."""
-        self.email_sender = os.getenv("EMAIL_SENDER")
-        self.email_password = os.getenv("EMAIL_PASSWORD")
-        self.email_receiver = os.getenv("EMAIL_RECEIVER")
-        
-        if not self.email_sender or not self.email_password or not self.email_receiver:
-            logger.warning("SMTP Config missing in .env! Active push notifications are DISABLED.")
-        else:
-            logger.info("AlertManager securely mounted SMTP credentials.")
+    """Emails alerts from a background thread. Does nothing without EMAIL_* in .env."""
 
-    def notify(self, timestamp, event_type, object_id, details):
-        """
-        Asynchronously dispatch alert messages parallel to the CV loop to ensure we never drop FPS.
-        """
-        # 1. Fire Main Channel: Email Alert
-        if self.email_sender and self.email_password and self.email_receiver:
+    def __init__(self):
+        self.sender = os.getenv("EMAIL_SENDER")
+        self.password = os.getenv("EMAIL_PASSWORD")
+        self.receiver = os.getenv("EMAIL_RECEIVER")
+        self.enabled = bool(self.sender and self.password and self.receiver)
+        if not self.enabled:
+            logger.warning("Email alerts are off: EMAIL_* is not set in .env")
+
+    def notify(self, alert_type, object_id, detail):
+        if self.enabled:
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             threading.Thread(
-                target=self._send_email,
-                args=(timestamp, event_type, object_id, details),
-                daemon=True # Ensures threads die if system process exits abruptly
-            ).start()
-            
-        # 2. WhatsApp Extensions (Placeholder layout)
-        if os.getenv("WHATSAPP_API_KEY"):
-            # Future HTTP Post logic lives here securely decoupled 
-            pass
-        
-    def _send_email(self, timestamp, event_type, object_id, details):
-        """Wrapped secure SMTP runtime logic."""
+                target=self._send, args=(timestamp, alert_type, object_id, detail), daemon=True).start()
+
+    def _send(self, timestamp, alert_type, object_id, detail):
         msg = EmailMessage()
-        msg['Subject'] = f"🚨 CRITICAL SYSTEM ALERT: {event_type}"
-        msg['From'] = self.email_sender
-        msg['To'] = self.email_receiver
-        
-        # Exact Message Formatting Requirements met securely
-        body = (
-            f"=== SMART INVENTORY SURVEILLANCE REPORT ===\n\n"
-            f"[{timestamp} | {event_type} | ID: {object_id} | DETAILS: {details}]\n\n"
-            f"Review live security dashboard immediately."
-        )
-        msg.set_content(body)
-        
+        titles = {"DAY_TOTAL": "Today's total sale", "LOW_STOCK": "Stock is low"}
+        msg["Subject"] = titles.get(alert_type, f"Shop camera alert: {alert_type}")
+        msg["From"] = self.sender
+        msg["To"] = self.receiver
+        msg.set_content(f"{timestamp}\n{detail}\n\nCheck the dashboard.")
         try:
-            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-                smtp.login(self.email_sender, self.email_password)
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+                smtp.login(self.sender, self.password)
                 smtp.send_message(msg)
-            logger.info(f"Successfully dispatched Network Alert for Tracking ID {object_id}")
+            logger.info(f"Alert email sent: {alert_type}")
         except Exception as e:
-            logger.error(f"SMTP Transmission Failure: {e}")
+            logger.error(f"Alert email failed: {e}")

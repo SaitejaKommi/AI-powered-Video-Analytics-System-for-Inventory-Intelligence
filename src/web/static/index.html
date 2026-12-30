@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sri Saiteja Enterprises</title>
+<meta name="theme-color" content="#FFC21A">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="sign">
+  <h1>Sri Saiteja Enterprises</h1>
+  <button id="light" class="light" type="button" hidden></button>
+</header>
+
+<form id="login" class="login" hidden>
+  <h2>Sign in</h2>
+  <label>Email<input name="email" type="email" autocomplete="username" required></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <label class="check"><input id="show" type="checkbox"> Show password</label>
+  <p class="error" role="alert"></p>
+  <button class="main">Sign in</button>
+</form>
+
+<div id="shop" hidden>
+  <nav aria-label="Pages">
+    <button data-page="home"><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7M5.5 9.5V20h13V9.5M10 20v-6h4v6"/></svg>Home</button>
+    <button data-page="orders"><svg viewBox="0 0 24 24"><path d="M2 6h12v11H2zM14 10h4l4 4v3h-8M6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4M18 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4"/></svg>Orders</button>
+    <button data-page="sales"><svg viewBox="0 0 24 24"><path d="M4 20V11h4v9M10 20V4h4v16M16 20v-6h4v6"/></svg>Sales</button>
+    <button data-page="stock"><svg viewBox="0 0 24 24"><rect x="3" y="15" width="8.5" height="5" rx="2"/><rect x="12.5" y="15" width="8.5" height="5" rx="2"/><rect x="7.7" y="9" width="8.5" height="5" rx="2"/></svg>Stock</button>
+    <button data-page="camera"><svg viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 11l6-3v8l-6-3"/></svg>Camera</button>
+  </nav>
+  <main id="page" tabindex="-1"></main>
+</div>
+
+<dialog id="sheet"></dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>

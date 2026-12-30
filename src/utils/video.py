@@ -1,106 +1,134 @@
-import cv2
-import numpy as np
-import supervision as sv
-import time
-import sys
 import os
+import re
+import threading
+import time
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# RTSP over UDP drops packets on Wi-Fi and gives smeared frames. Must be set before a capture opens.
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+
+import cv2
+
 from src.utils.logger import logger
 
-class VideoStream:
-    def __init__(self, source=0, max_reconnect_attempts=10):
-        if isinstance(source, str) and source.isdigit():
-            source = int(source)
-            
-        self.source = source
-        self.max_reconnect_attempts = max_reconnect_attempts
-        self.cap = cv2.VideoCapture(source)
-        
+
+def mask_credentials(source):
+    """rtsp://admin:secret@host -> rtsp://***@host, safe for logs and the UI."""
+    return re.sub(r"://[^/]*@", "://***@", str(source))
+
+
+def open_capture(source, timeout_ms=10000):
+    if isinstance(source, str) and "://" in source:
+        return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms,
+        ])
+    return cv2.VideoCapture(source)
+
+
+class FileSource:
+    """Every frame, in order, once."""
+
+    def __init__(self, path):
+        self.cap = cv2.VideoCapture(path)
         if not self.cap.isOpened():
-            raise ValueError(f"Unable to open video source: {source}")
+            raise ValueError(f"Cannot open video file: {path}")
+        self.connected = True
+        self.finished = False
 
     def read(self):
-        ret, frame = self.cap.read()
-        if ret:
-            return ret, frame
-            
-        # Attempt reconnection if frame grab failed
-        logger.warning(f"Video stream dropped. Attempting to reconnect to {self.source}...")
-        attempts = 0
-        while attempts < self.max_reconnect_attempts:
-            self.cap.release()
-            time.sleep(2)  # Wait before trying again
-            self.cap = cv2.VideoCapture(self.source)
-            
-            if self.cap.isOpened():
-                ret, frame = self.cap.read()
-                if ret:
-                    logger.info("Video stream reconnected successfully.")
-                    return ret, frame
-                    
-            attempts += 1
-            logger.warning(f"Reconnect attempt {attempts}/{self.max_reconnect_attempts} failed.")
-            
-        logger.error(f"Failed to reconnect after {self.max_reconnect_attempts} attempts.")
-        return False, None
+        ok, frame = self.cap.read()
+        self.finished = not ok
+        return frame if ok else None
 
     def release(self):
         self.cap.release()
 
-def draw_line_and_count(frame, vector_config, count, target_class):
-    """
-    Draw mathematical Tripwire and the active counter overlay on the frame natively using `sv.LineZoneAnnotator`.
-    """
-    if not vector_config or len(vector_config) != 4:
-        return frame
-        
-    start = sv.Point(vector_config[0], vector_config[1])
-    end = sv.Point(vector_config[2], vector_config[3])
-    
-    # 1. Overlay colored line safely using native cv2 fallback instead of invoking heavy generic UI rendering
-    # LineZoneAnnotator expects a LineZone object entirely. Since we are just drawing a visual vector cleanly:
-    cv2.line(frame, (start.x, start.y), (end.x, end.y), (0, 165, 255), 4)
-    
-    # Add floating designator natively centered on line
-    cx = int((start.x + end.x) / 2)
-    cy = int((start.y + end.y) / 2)
-    cv2.putText(frame, "Tripwire", (cx + 10, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2)
-                
-    # 2. Draw Counter Status overlay
-    count_text = f"{target_class} Count: {count}"
-    
-    (tw, th), _ = cv2.getTextSize(count_text, cv2.FONT_HERSHEY_SIMPLEX, 1, 2)
-    cv2.rectangle(frame, (10, 10), (20 + tw, 20 + th + 10), (0, 0, 0), -1)
-    
-    cv2.putText(frame, count_text, (15, 15 + th), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-    
-    return frame
 
-def draw_detections(frame, detections):
+class LiveSource:
     """
-    Draw bounding boxes, labels, and tracking IDs on the frame.
+    Newest frame from a camera, reconnecting for as long as it takes.
+
+    A thread keeps draining the stream. If inference is slower than the camera,
+    old frames are dropped; reading them in turn would fall further and further
+    behind real time.
     """
-    for det in detections:
-        x1, y1, x2, y2 = det["bbox"]
-        label = det["label"]
-        conf = det["confidence"]
-        track_id = det["id"]
-        
-        id_text = f" ID:{track_id}" if track_id is not None else ""
-        text = f"{label}{id_text}: {conf:.2f}"
-        
-        color = (0, 255, 0) if label.lower() == "person" else (0, 165, 255) 
-        
+
+    finished = False
+
+    def __init__(self, source, max_backoff=30):
+        self.source = source
+        self.max_backoff = max_backoff
+        self.connected = False
+        self._frame = None
+        self._ready = threading.Condition()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="camera-reader")
+        self._thread.start()
+
+    def _run(self):
+        backoff = 1
+        while not self._stop.is_set():
+            cap = open_capture(self.source)
+            while not self._stop.is_set():
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                if not self.connected:
+                    logger.info(f"Camera connected: {mask_credentials(self.source)}")
+                self.connected, backoff = True, 1
+                with self._ready:
+                    self._frame = frame
+                    self._ready.notify()
+            cap.release()
+            self.connected = False
+            if self._stop.is_set():
+                break
+            logger.warning(f"No video from {mask_credentials(self.source)}, retrying in {backoff}s")
+            self._stop.wait(backoff)
+            backoff = min(backoff * 2, self.max_backoff)
+
+    def read(self, timeout=1.0):
+        """Next unseen frame, or None if none arrived in time."""
+        with self._ready:
+            if self._frame is None:
+                self._ready.wait(timeout)
+            frame, self._frame = self._frame, None
+            return frame
+
+    def release(self):
+        self._stop.set()
+        self._thread.join(timeout=12)
+
+
+def open_source(source):
+    is_file = isinstance(source, str) and "://" not in source
+    return FileSource(source) if is_file else LiveSource(source)
+
+
+def annotate(frame, tracks, line, in_direction, stock=None):
+    """Draw boxes, the counting line and, if given, the camera count on a copy of the frame."""
+    frame = frame.copy()
+    h, w = frame.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+
+    for t in tracks:
+        x1, y1, x2, y2 = (int(v) for v in t["bbox"])
+        color = (0, 200, 0) if t["label"].lower() == "person" else (0, 165, 255)
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-        
-        # Center of bounding box is the anchor used by ByteTrack geometrically
-        cx = int((x1 + x2) / 2)
-        cy = int((y1 + y2) / 2)
-        cv2.circle(frame, (cx, cy), 4, (0, 255, 255), -1)
-        
-        (text_width, text_height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-        cv2.rectangle(frame, (x1, y1 - text_height - 5), (x1 + text_width, y1), color, -1)
-        cv2.putText(frame, text, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
+        text = f"{t['label']} #{t['id']} {t['confidence']:.2f}"
+        cv2.putText(frame, text, (x1, max(12, y1 - 5)), font, 0.45, color, 1, cv2.LINE_AA)
 
+    a = (int(line[0] * w), int(line[1] * h))
+    b = (int(line[2] * w), int(line[3] * h))
+    cv2.line(frame, a, b, (0, 0, 255), 2)
+    mid = ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2)
+    dx, dy = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}[in_direction]
+    tip = (mid[0] + dx * 50, mid[1] + dy * 50)
+    cv2.arrowedLine(frame, mid, tip, (0, 0, 255), 2, tipLength=0.3)
+    cv2.putText(frame, "IN", (tip[0] + 5, tip[1] - 8), font, 0.6, (0, 0, 255), 2, cv2.LINE_AA)
+
+    if stock is None:
+        return frame
+    cv2.rectangle(frame, (0, 0), (190, 32), (0, 0, 0), -1)
+    cv2.putText(frame, f"Camera: {stock}", (8, 23), font, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
     return frame

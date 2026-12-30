@@ -1,88 +1,100 @@
-import sys
-import os
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.utils.logger import logger
-from src.utils.database import InventoryDatabase
-from src.alerts.notifier import AlertManager
+import time
 from datetime import datetime
 
+from src.utils.logger import logger
+
+
 class AnomalyDetector:
-    def __init__(self, target_class, missing_frame_tolerance=60, db_path="data/inventory.db"):
-        """
-        Engine evaluating temporal behavior flows to alert on suspect drops.
-        
-        Args:
-            target_class (str): Evaluate rules specifically on this target label.
-            missing_frame_tolerance (int): Grace limit of frames before vanished object trips alarms.
-            db_path (str): DB path to commit alerts logs natively.
-        """
-        logger.info(f"Initializing AnomalyDetector Engine (Allowance: {missing_frame_tolerance} Frames)")
+    """Bags that do not match a slip, after-hours activity, and a camera that goes dark."""
+
+    # Frames a person must be tracked before alerting, so one bad detection at night is ignored.
+    MIN_PERSON_FRAMES = 5
+
+    def __init__(self, db, notifier, target_class, business_hours=None,
+                 cooldown_seconds=300, vanish_after_seconds=0, camera_offline_seconds=120):
+        self.db = db
+        self.notifier = notifier
         self.target_class = target_class
-        self.missing_frame_tolerance = missing_frame_tolerance
-        
-        self.db = InventoryDatabase(db_path=db_path)
-        self.notifier = AlertManager()
-        
-        # Memory states structured safely: { "id": {"last_zone": "Storage", "last_frame": 120} }
-        self.object_history = {}
-        
-        # Guard ensuring we don't spam duplicate alerts for the same ID
-        self.alerted_ids = set()
+        self.business_hours = business_hours
+        self.cooldown = cooldown_seconds
+        self.vanish_after = vanish_after_seconds
+        self.camera_offline_after = camera_offline_seconds
+        self._offline_since = None
+        self._last_alert = {}
+        self._person_frames = {}
+        self._inside = {}  # id -> time last seen
 
-    def evaluate(self, current_frame, current_detections, zone_states):
-        """
-        Analyze current frame vectors vs historical memory arrays for logical theft rule-breaches.
-        """
-        active_ids_in_frame = set()
-        
-        # 1. Update Historical Memory 
-        for det in current_detections:
-            if det['label'].lower() != self.target_class.lower() or det['id'] is None:
-                continue
-                
-            obj_id = det['id']
-            active_ids_in_frame.add(obj_id)
-            
-            # Record last frame ping
-            self.object_history[obj_id] = {
-                "last_zone": zone_states.get(obj_id, "Outside"),
-                "last_frame": current_frame
-            }
+    def is_after_hours(self, now):
+        if self.business_hours is None:
+            return False
+        opening, closing = self.business_hours
+        t = now.time()
+        if opening <= closing:
+            return not opening <= t < closing
+        return closing <= t < opening  # e.g. open 18:00 to 02:00
 
-        # 2. Sweep Memory looking for Event Breaches
-        for obj_id, history in list(self.object_history.items()):
-            if obj_id in self.alerted_ids:
-                continue
-                
-            # If object is missing THIS frame, investigate
-            if obj_id not in active_ids_in_frame:
-                frame_gap = current_frame - history["last_frame"]
-                
-                if frame_gap > self.missing_frame_tolerance:
-                    # Rule 1 Violation: Vanished from secure premises natively
-                    if history["last_zone"] == "Storage":
-                        self.trigger_alert("EVAPORATION_ANOMALY", obj_id, history)
-                        self.alerted_ids.add(obj_id)
-                        
-                    # Housekeeping
-                    elif history["last_zone"] in ["Exit", "Outside"]:
-                         del self.object_history[obj_id]
+    def check_slip(self, obj_id, direction, slip, clock=None):
+        """Call after each recorded movement, with the slip that was open at the time."""
+        clock = time.monotonic() if clock is None else clock
+        if slip is None:
+            if direction == "OUT":
+                self._alert("NO_BILL", obj_id, f"{self.target_class} going out with no bill open", clock)
+            return
+        if slip["kind"] == "SALE" and direction == "OUT" and slip["seen"] > slip["billed"]:
+            # Once per slip, so two short-changed bills in a row both alert.
+            self._alert("EXTRA_BAGS", obj_id,
+                        f"Bill #{slip['id']} {slip['party']}: billed {slip['billed']}, more are going out",
+                        clock, key=("EXTRA_BAGS", slip["id"]), once=True)
 
-    def trigger_alert(self, alert_type, obj_id, history_snapshot):
-        """Router for tracking alerts onto disk and terminal logging."""
-        last_zone = history_snapshot['last_zone']
-        
-        logger.error("=========================================")
-        logger.error(f"🚨 SECURITY ALERT: {alert_type} 🚨")
-        logger.error(f"Target: {self.target_class} [ID: {obj_id}]")
-        logger.error(f"Dropped From Camera Completely Inside: {last_zone}")
-        logger.error("=========================================")
-        
-        # Push cleanly to the connected DB architecture
-        self.db.insert_alert(alert_type, obj_id, last_zone)
-        
-        # Fire active push notifications asynchronously
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        details = f"Target was explicitly last confirmed inside '{last_zone}' and vanished illegally."
-        self.notifier.notify(timestamp, alert_type, obj_id, details)
+    def check_camera(self, connected, clock=None):
+        """A covered or unplugged camera is the easiest way around all of this."""
+        clock = time.monotonic() if clock is None else clock
+        if connected:
+            self._offline_since = None
+        elif self._offline_since is None:
+            self._offline_since = clock
+        elif self.camera_offline_after and clock - self._offline_since >= self.camera_offline_after:
+            self._alert("CAMERA_OFFLINE", None, "No video from the camera, bags are not being counted",
+                        clock, key=("CAMERA_OFFLINE", self._offline_since), once=True)
+
+    def evaluate(self, tracks, crossings, now=None, clock=None):
+        now = now or datetime.now()
+        clock = time.monotonic() if clock is None else clock
+
+        if self.is_after_hours(now):
+            for obj_id, direction in crossings:
+                self._alert("AFTER_HOURS_MOVEMENT", obj_id, f"{self.target_class} moved {direction}", clock)
+            people = [t["id"] for t in tracks if t["label"].lower() == "person"]
+            self._person_frames = {i: self._person_frames.get(i, 0) + 1 for i in people}
+            for obj_id, frames in self._person_frames.items():
+                if frames >= self.MIN_PERSON_FRAMES:
+                    self._alert("AFTER_HOURS_PERSON", obj_id, "Person on camera outside business hours", clock)
+        else:
+            self._person_frames = {}
+
+        if self.vanish_after:
+            self._check_vanished(tracks, crossings, clock)
+
+    def _check_vanished(self, tracks, crossings, clock):
+        for obj_id, direction in crossings:
+            if direction == "IN":
+                self._inside[obj_id] = clock
+            else:
+                self._inside.pop(obj_id, None)
+        for t in tracks:
+            if t["id"] in self._inside:
+                self._inside[t["id"]] = clock
+        for obj_id, seen in list(self._inside.items()):
+            if clock - seen > self.vanish_after:
+                del self._inside[obj_id]
+                self._alert("ITEM_VANISHED", obj_id, "Counted IN, then disappeared without going OUT", clock)
+
+    def _alert(self, alert_type, obj_id, detail, clock, key=None, once=False):
+        key = key or alert_type
+        last = self._last_alert.get(key)
+        if last is not None and (once or clock - last < self.cooldown):
+            return
+        self._last_alert[key] = clock
+        logger.error(f"ALERT {alert_type} [ID {obj_id}]: {detail}")
+        self.db.insert_alert(alert_type, obj_id, detail)
+        self.notifier.notify(alert_type, obj_id, detail)
