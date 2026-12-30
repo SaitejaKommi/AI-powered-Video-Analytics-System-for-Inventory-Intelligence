@@ -348,15 +348,20 @@ class InventoryDatabase:
 
         status: OPEN, DONE, CANCELLED (from a slip), UNNAMED, COUNTED (a stock count
         came after it) or MISTAKE. Without a slip, a pause longer than gap_minutes
-        starts a new load.
+        starts a new load. A slip opened one day and loaded the next is listed on
+        both days, each time with all its bags.
         """
         day = day or _now()[:10]
+        slips = ("SELECT id FROM slips WHERE opened_at LIKE :day UNION "
+                 "SELECT slip_id FROM inventory_events WHERE timestamp LIKE :day AND slip_id IS NOT NULL")
         with self._connect() as conn:
+            slip_ids = {row[0] for row in conn.execute(slips, {"day": day + "%"}).fetchall()}
             events = conn.execute(
                 f"SELECT id, timestamp, event_type, slip_id, mistake, {self._UNNAMED} FROM inventory_events "
-                "WHERE event_type IN ('IN', 'OUT') AND timestamp LIKE ? ORDER BY id", (day + "%",)).fetchall()
+                f"WHERE event_type IN ('IN', 'OUT') AND (timestamp LIKE :day OR slip_id IN ({slips})) ORDER BY id",
+                {"day": day + "%"}).fetchall()
         loads, by_slip, last = [], {}, {}
-        for slip in self.get_slips(day=day):
+        for slip in self.get_slips(ids=slip_ids):
             load = {"direction": "OUT" if slip["kind"] == "SALE" else "IN", "status": slip["status"],
                     "party": slip["party"], "lines": slip["lines"], "billed": slip["billed"],
                     "start": slip["opened_at"], "end": slip["opened_at"], "times": [], "back": [], "ids": []}
@@ -484,13 +489,14 @@ class InventoryDatabase:
             if changed:
                 conn.execute("UPDATE inventory_events SET slip_id = NULL WHERE slip_id = ?", (slip_id,))
 
-    def get_slips(self, day=None, status=None, limit=-1):
+    def get_slips(self, status=None, ids=None, limit=-1):
         """Newest first: [{id, kind, party, status, opened_at, lines, billed, seen}, ...]"""
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, kind, party, status, opened_at FROM slips "
-                "WHERE opened_at LIKE ? AND status LIKE ? ORDER BY id DESC LIMIT ?",
-                ((day or "") + "%", status or "%", limit)).fetchall()
+                "WHERE status LIKE ? ORDER BY id DESC LIMIT ?", (status or "%", limit)).fetchall()
+            if ids is not None:
+                rows = [row for row in rows if row[0] in ids]
             slips = []
             for slip_id, kind, party, state, opened_at in rows:
                 lines = dict(conn.execute(

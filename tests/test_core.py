@@ -225,6 +225,18 @@ def test_bags_without_a_bill_are_grouped_then_named(db, monkeypatch):
     assert [r["sold"] for r in db.get_day_summary("2026-12-31")] == [0, 0]
 
 
+def test_order_opened_one_day_and_loaded_the_next_keeps_its_name(db, monkeypatch):
+    monkeypatch.setattr("src.utils.database._now", lambda: "2026-12-29 19:50:00")
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("SALE", "Ravi", {"UltraTech": 3})
+    at(db, monkeypatch, "2026-12-29 19:55:00", "2026-12-30 09:00:00", "2026-12-30 09:01:00")
+    db.finish_slip(slip)
+    for day in ("2026-12-29", "2026-12-30"):
+        (load,) = db.get_loads(day)
+        assert (load["party"], load["status"], len(load["times"])) == ("Ravi", "DONE", 3)
+    assert db.get_loads("2026-12-31") == []
+
+
 def test_a_full_count_closes_older_loads(db):
     db.set_counted_stock(OPENING)
     move(db, "OUT", 3)
