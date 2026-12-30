@@ -137,9 +137,8 @@ const pages = {
 
   async orders() {
     const loads = day ? await api(`loads?day=${day}`) : state.loads;
-    return `${day ? "" : loadingBox()}<section><div class="top"><h2>${day ? dateText(day) : "Today's orders"}</h2>${dayPicker()}</div><br>
-      ${loads.length ? `<div class="orders">${loads.map(orderRow).join("")}</div>` : "<p>No bags moved on this day.</p>"}</section>
-      ${state.open || !state.brands.length ? "" : newButton}`;
+    return `${day ? "" : loadingBox()}<section><div class="top"><h2>${day ? dateText(day) : "Today's orders"}</h2><div class="tools">${dayPicker()}${state.open || !state.brands.length ? "" : newButton}</div></div><br>
+      ${loads.length ? `<div class="orders">${loads.map(orderRow).join("")}</div>` : "<p>No bags moved on this day.</p>"}</section>`;
   },
 
   async sales() {
