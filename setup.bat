@@ -15,9 +15,10 @@ if not exist .env copy .env.example .env >nul
 echo.
 venv\Scripts\python.exe scripts\find_dvr.py
 echo.
-echo Fill in DVR_HOST, DVR_PASSWORD and OWNER_PIN, then save and close Notepad.
+echo Fill in DVR_HOST and DVR_PASSWORD, then save and close Notepad.
 start /wait notepad .env
 venv\Scripts\python.exe scripts\check_camera.py
+venv\Scripts\python.exe scripts\set_login.py --if-missing
 pause
 exit /b 0
 :failed

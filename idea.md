@@ -33,7 +33,7 @@ This project implements an edge-computing AI system that serves as the single so
 * Stock per brand comes from opening stock, deliveries and bills, and is checked by physical counts.
 
 ### 2. Real-Time Operations Monitoring
-* **Streamlit Dashboard**: A dashboard designed for the owner's desktop in the office. It updates dynamically, presenting:
+* **Owner dashboard**: A web page with one login, for the owner's phone and laptop. It updates dynamically, presenting:
   * Current stock status.
   * Latest stock movements (IN/OUT log with ID references).
   * A chronological timeline of suspicious event logs.
@@ -45,5 +45,5 @@ This project implements an edge-computing AI system that serves as the single so
 
 ### 4. Edge-Grade Resilience (Phase 1 Target)
 * **Transactional Ledger**: Each movement is written immediately in one SQLite transaction (about a millisecond), so none are lost on shutdown.
-* **Write-Ahead Logging (WAL)**: Ensures the database is crash-resilient and never locks or corrupts during sudden power outages or concurrent Streamlit dashboard refreshes.
+* **Write-Ahead Logging (WAL)**: Ensures the database is crash-resilient and never locks or corrupts during sudden power outages or concurrent dashboard refreshes.
 * **Auto-Reconnect**: Survives network, CCTV and power drops by retrying until the camera returns.

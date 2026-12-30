@@ -269,6 +269,16 @@ class InventoryDatabase:
                 "GROUP BY brand ORDER BY brand", {"day": day}).fetchall()
         return [dict(zip(("brand", "opening", "came", "sold", "corrected", "closing"), row)) for row in rows]
 
+    def get_sold_by_day(self, last_day, days):
+        """[{day, sold}, ...] oldest first, for the days up to and including last_day."""
+        end = datetime.fromisoformat(last_day)
+        wanted = [str((end - timedelta(days=n)).date()) for n in reversed(range(days))]
+        with self._connect() as conn:
+            sold = dict(conn.execute(
+                "SELECT substr(timestamp, 1, 10), -SUM(change) FROM stock_entries "
+                "WHERE kind = 'SALE' AND timestamp >= ? GROUP BY 1", (wanted[0],)).fetchall())
+        return [{"day": day, "sold": sold.get(day, 0)} for day in wanted]
+
     # --- low stock ---
 
     def get_low_limits(self):

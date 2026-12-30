@@ -218,8 +218,7 @@ class Pipeline:
             if self._snapshot[0] is not latest:
                 frame, tracks = latest
                 crossing = self.cfg["line_crossing"]
-                image = annotate(frame, tracks, crossing["line"], crossing["in_direction"],
-                                 self.db.get_current_count())
+                image = annotate(frame, tracks, crossing["line"], crossing["in_direction"])
                 h, w = image.shape[:2]
                 if w > max_width:
                     image = cv2.resize(image, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_AREA)

@@ -5,5 +5,8 @@ if not exist venv (
   pause
   exit /b 1
 )
-venv\Scripts\python.exe -m streamlit run app.py
+venv\Scripts\python.exe scripts\set_login.py --if-missing
+if errorlevel 1 goto end
+venv\Scripts\python.exe app.py
+:end
 pause

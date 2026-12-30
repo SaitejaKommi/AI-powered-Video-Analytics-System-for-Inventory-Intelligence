@@ -6,13 +6,13 @@ Shows a cement shop owner the stock of every brand, and whether the bags that le
 
 ## Daily use
 
-1. **Once:** under *Stock*, add each brand and its bags (UltraTech 200, Sagar 29, ...) and set a low-stock limit for each. Set the camera to *Always on* in the side bar.
+1. **Once:** under *Stock*, add each brand and its bags (UltraTech 200, Sagar 29, ...), then tap each brand to set its low-stock limit. Under *Camera*, choose *Always*.
 2. **Orders, either way:**
-   - *With a bill first:* under *Loading*, enter the name and bags per brand before anything moves, then press Finish at the end. If 10 are billed and an 11th goes out, an alert is raised straight away.
-   - *Without a bill:* just load. The camera groups the bags into one order until there is a 5-minute pause (`counting.order_gap_minutes`). Then open it under *Live log* and enter who took it and which brands. Stock per brand changes at that point.
-3. **Any time:** *Today* shows all bags in the shop, stock by brand, what to order, and alerts. *Live log* shows each order with its time range, and every bag's exact time.
-4. **Closing time:** *Daily total* shows the day's sale by brand. It is also emailed if `EMAIL_*` is set.
-5. **If a number is wrong:** correct one brand under *Stock*. Every correction is kept under *Bills*.
+   - *With a bill first:* press *New order*, enter the name and bags per brand before anything moves, then *Finish order* at the end. If 10 are billed and an 11th goes out, an alert is raised straight away.
+   - *Without a bill:* just load. The camera groups the bags into one order until there is a 5-minute pause (`counting.order_gap_minutes`). Then press *Add name* and enter who took it and which brands. Stock per brand changes at that point.
+3. **Any time:** *Home* shows all bags in the shop, stock by brand, and what needs attention. *Orders* shows each order with its time range, and every bag's exact time.
+4. **Closing time:** *Sales* shows the day's sale by brand. It is also emailed if `EMAIL_*` is set.
+5. **If a number is wrong:** tap the brand and correct it. Every correction is kept under *Stock*.
 6. **Every week or so:** count the whole godown under *Stock*. It shows which brand is short.
 
 The brand comes from the bill or from the owner; the camera only counts bags. So if 5 extra bags leave, the camera knows it was 5, and the next stock count shows which brand.
@@ -33,7 +33,8 @@ Everything left of the dashboard runs in one background thread, so extra browser
 
 | Path | What it does |
 |---|---|
-| `app.py` | Streamlit dashboard |
+| `app.py` | Starts everything |
+| `src/web/` | The owner's web page (`static/`), its API and the login |
 | `src/pipeline.py` | Connects all the parts, runs the background thread |
 | `src/detection/` | YOLO + ByteTrack wrapper, training script |
 | `src/counting/counter.py` | Line crossing |
@@ -61,17 +62,25 @@ gCMOB is only the phone app. This project reads video straight from the DVR over
 2. Run `python scripts/check_camera.py`. It saves `camera_check.jpg` with a grid on it.
 3. Read the doorway position off the grid, then set `line_crossing.line` and `in_direction` in `configs/config.yaml`.
 
-Then start it:
+Then double-click `start.bat`, or run:
 
 ```bash
-streamlit run app.py
+python scripts/set_login.py     # once: choose the email and password
+python app.py                   # http://localhost:8501
 ```
 
-Set `OWNER_PIN` in `.env`. Without the PIN, workers can start and finish a loading but cannot change stock, name a load, cancel a bill or switch the camera.
+There is one login, for the owner. It stays signed in for 180 days on each device. Run `set_login.py` again to change it, which signs out every device.
 
-### Viewing from outside the shop
+### On his phone
 
-The dashboard only listens on this computer, and viewing needs no login. Do not forward its port, or the DVR's, on the router. Use a private network such as Tailscale: install it on this computer and on the owner's phone, then run `tailscale serve --bg 8501` here.
+The dashboard only listens on this computer. Never forward its port, or the DVR's, on the router. Install Tailscale on this computer, sign in, then pick one:
+
+| | Who can reach the login page | On the phone |
+|---|---|---|
+| `tailscale serve --bg 8501` | Only the owner's own devices | Needs the Tailscale app |
+| `tailscale funnel --bg 8501` | Anyone who finds the link | Nothing to install |
+
+With `funnel`, the password is the only lock, so make it long and use it nowhere else. Both print an `https://...ts.net` link. Open it on the phone, then *Add to Home screen* gives it an icon like an app.
 
 The computer must stay on. Email alerts (`EMAIL_*` in `.env`) reach the owner without opening the dashboard.
 
