@@ -13,6 +13,7 @@ from src.counting.counter import LineCrossingCounter
 from src.pipeline import Pipeline
 from src.utils.config import camera_source, load_config, parse_hours, validate
 from src.utils.database import InventoryDatabase
+from src.utils.motion import MotionGate
 from src.utils.video import FileSource, mask_credentials
 
 VERTICAL = [0.5, 0, 0.5, 1]
@@ -189,6 +190,99 @@ def test_concurrent_writers_lose_nothing(db):
     assert db.get_current_count() == 100
 
 
+# --- live log, corrections, low stock, daily total ---
+
+def at(db, monkeypatch, *times, direction="OUT"):
+    for t in times:
+        monkeypatch.setattr("src.utils.database._now", lambda t=t: t)
+        db.record_movement(1, direction)
+
+
+def test_bags_without_a_bill_are_grouped_then_named(db, monkeypatch):
+    monkeypatch.setattr("src.utils.database._now", lambda: "2026-12-30 08:00:00")
+    db.set_counted_stock({"UltraTech": 200, "Maha": 90})
+    at(db, monkeypatch, *[f"2026-12-30 09:{m:02}:{s:02}" for m in range(15) for s in (0, 30)])
+    at(db, monkeypatch, "2026-12-30 09:10:00", direction="IN")  # a separate entry, not mixed in
+    at(db, monkeypatch, "2026-12-30 10:00:00", "2026-12-30 10:01:00")
+    assert db.get_live_total() == 290 - 32 + 1
+
+    second, _, first = db.get_loads("2026-12-30")
+    assert (len(first["times"]), first["start"][11:], first["end"][11:]) == (30, "09:00:00", "09:14:30")
+    assert first["status"] == "UNNAMED" and len(second["times"]) == 2
+
+    monkeypatch.setattr("src.utils.database._now", lambda: "2026-12-31 09:00:00")  # named next morning
+    db.name_load(first["ids"], "Ravi", {"UltraTech": 20, "Maha": 10})
+    assert db.get_stock() == {"UltraTech": 180, "Maha": 80}
+    assert db.get_live_total() == 290 - 32 + 1  # naming moves nothing twice
+    with pytest.raises(ValueError, match="already"):
+        db.name_load(first["ids"], "Ravi", {"Maha": 30})
+    with pytest.raises(ValueError, match="Only 80"):
+        db.name_load(second["ids"], "Kumar", {"Maha": 81})
+    db.dismiss_load(second["ids"])
+    assert db.get_unnamed_total() == -1
+    assert db.get_live_total() == 261 and db.get_unexplained() == -1
+    assert [r["sold"] for r in db.get_day_summary("2026-12-30")] == [10, 20]
+    assert [r["sold"] for r in db.get_day_summary("2026-12-31")] == [0, 0]
+
+
+def test_a_full_count_closes_older_loads(db):
+    db.set_counted_stock(OPENING)
+    move(db, "OUT", 3)
+    db.set_counted_stock({"UltraTech": 197, "Sagar": 29})
+    (load,) = db.get_loads()
+    assert load["status"] == "COUNTED" and db.get_live_total() == 226
+    with pytest.raises(ValueError):
+        db.name_load(load["ids"], "Ravi", {"UltraTech": 3})
+
+
+def test_live_total_follows_a_bill_and_cancel_gives_an_unnamed_load(db):
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("SALE", "Ravi", {"UltraTech": 10})
+    move(db, "OUT", 4)
+    assert db.get_live_total() == 225 and db.get_unnamed_total() == 0
+    (load,) = db.get_loads()
+    assert (load["status"], load["party"], len(load["times"])) == ("OPEN", "Ravi", 4)
+    db.cancel_slip(slip)
+    assert db.get_live_total() == 225 and db.get_unnamed_total() == 4
+
+
+def test_hand_correction_is_logged_and_hides_nothing(db):
+    db.set_counted_stock(OPENING)
+    slip = db.open_slip("SALE", "Ravi", {"UltraTech": 10})
+    move(db, "OUT", 15)
+    db.finish_slip(slip)
+    db.set_brand_stock("UltraTech", 185, "Counted again", expected=190)
+    assert db.get_stock()["UltraTech"] == 185 and db.get_unexplained() == 5
+    ((_, brand, change, note),) = db.get_corrections()
+    assert (brand, change, note) == ("UltraTech", -5, "190 to 185: Counted again")
+    with pytest.raises(ValueError, match="changed"):
+        db.set_brand_stock("UltraTech", 100, "x", expected=190)
+
+
+def test_low_stock_alerts_once_until_restocked(db):
+    db.set_counted_stock({"UltraTech": 25, "Sagar": 29})
+    db.set_low_limits({"UltraTech": 20, "Sagar": 0})
+    assert db.take_new_low_stock() == []
+    db.set_brand_stock("UltraTech", 20, "x")
+    assert db.take_new_low_stock() == [("UltraTech", 20, 20)]
+    assert db.take_new_low_stock() == [] and db.get_low_stock()
+    db.set_brand_stock("UltraTech", 100, "x")
+    assert db.take_new_low_stock() == []
+    db.set_brand_stock("UltraTech", 5, "x")
+    assert len(db.take_new_low_stock()) == 1
+
+
+def test_day_summary_adds_up(db):
+    db.set_counted_stock(OPENING)
+    db.finish_slip(db.open_slip("DELIVERY", "Truck", {"Sagar": 50}))
+    db.finish_slip(db.open_slip("SALE", "Ravi", {"Sagar": 9}))
+    db.set_brand_stock("Sagar", 65, "Damaged bags")
+    sagar = db.get_day_summary()[0]
+    assert (sagar["came"], sagar["sold"], sagar["closing"]) == (50, 9, 65)
+    assert sagar["opening"] + sagar["came"] - sagar["sold"] + sagar["corrected"] == sagar["closing"]
+    assert db.get_day_summary("2000-01-01") == []
+
+
 # --- alerts ---
 
 NIGHT, DAY = datetime(2026, 1, 1, 23), datetime(2026, 1, 1, 12)
@@ -330,3 +424,40 @@ def test_pipeline_end_to_end_and_double_start(clip, db):
     assert db.get_current_count() == 11
     image = cv2.imdecode(np.frombuffer(p.snapshot(), np.uint8), cv2.IMREAD_COLOR)
     assert image.shape == (480, 960, 3)
+
+
+def test_camera_mode_schedule_and_day_total(db):
+    cfg = load_config()
+    cfg["alerts"]["business_hours"] = ["09:00", "20:00"]
+    n = Notifier()
+    p = Pipeline(cfg, detector=FakeDetector(), db=db, notifier=n)
+    calls = []
+    p.start = lambda: calls.append("start")
+    noon = datetime.now().replace(hour=12)
+    night = noon.replace(hour=23)
+    p.tick(noon)
+    assert calls == []  # never opens a camera until someone switches it on
+    p.set_mode("hours")
+    assert p.should_run(noon) and not p.should_run(night)
+    p.set_mode("always")
+    assert p.should_run(night) and "start" in calls
+    db.set_counted_stock(OPENING)
+    assert Pipeline(cfg, detector=FakeDetector(), db=db, notifier=n).mode == "always"  # kept after a restart
+    n.sent.clear()
+    p.tick(noon)
+    assert n.sent == []
+    p.tick(night)
+    p.tick(night)
+    assert n.sent == ["DAY_TOTAL"]
+
+
+def test_motion_gate_rests_and_wakes():
+    gate = MotionGate(hold_frames=10)
+    still = np.full((720, 1280, 3), 90, np.uint8)
+    assert [gate.active(still) for _ in range(30)][-1] is False
+    clock = still.copy()
+    clock[20:50, 1100:1120] = 255  # a digit changing in the printed time
+    assert not gate.active(clock)
+    bag = still.copy()
+    bag[400:600, 500:700] = 160
+    assert gate.active(bag)

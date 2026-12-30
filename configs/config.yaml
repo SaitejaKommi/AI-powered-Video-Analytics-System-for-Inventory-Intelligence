@@ -10,10 +10,14 @@ model:
 counting:
   # Must be a class name the model knows (case-insensitive).
   target_class: "cement bag"
+  # With no bill open, a pause longer than this starts a new order in the live log.
+  order_gap_minutes: 5
 
 video:
   # Webcam number or video file. Ignored if CAMERA_URL or DVR_HOST is set in .env.
   source: 0
+  # Let the model rest while nothing moves. Saves most of the computer's work.
+  rest_when_still: true
 
 line_crossing:
   # Counting line [x1, y1, x2, y2] as fractions of the frame (0.0 - 1.0), so it

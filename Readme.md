@@ -6,14 +6,20 @@ Shows a cement shop owner the stock of every brand, and whether the bags that le
 
 ## Daily use
 
-1. **Once:** under *Stock count*, add each brand and its bags (UltraTech 200, Sagar 29, ...).
-2. **Every order or delivery:** under *Loading*, enter the name and bags per brand before anything moves, then press Finish at the end. If 10 are billed and an 11th goes out, an alert is raised straight away.
-3. **Any time:** *Today* shows stock by brand, sales, each bill against the camera, and unexplained bags.
-4. **Every week or so:** count the godown under *Stock count*. It shows which brand is short.
+1. **Once:** under *Stock*, add each brand and its bags (UltraTech 200, Sagar 29, ...) and set a low-stock limit for each. Set the camera to *Always on* in the side bar.
+2. **Orders, either way:**
+   - *With a bill first:* under *Loading*, enter the name and bags per brand before anything moves, then press Finish at the end. If 10 are billed and an 11th goes out, an alert is raised straight away.
+   - *Without a bill:* just load. The camera groups the bags into one order until there is a 5-minute pause (`counting.order_gap_minutes`). Then open it under *Live log* and enter who took it and which brands. Stock per brand changes at that point.
+3. **Any time:** *Today* shows all bags in the shop, stock by brand, what to order, and alerts. *Live log* shows each order with its time range, and every bag's exact time.
+4. **Closing time:** *Daily total* shows the day's sale by brand. It is also emailed if `EMAIL_*` is set.
+5. **If a number is wrong:** correct one brand under *Stock*. Every correction is kept under *Bills*.
+6. **Every week or so:** count the whole godown under *Stock*. It shows which brand is short.
 
-The brand comes from the bill; the camera only counts bags. So if 5 extra bags leave, the camera knows it was 5, and the next stock count shows which brand.
+The brand comes from the bill or from the owner; the camera only counts bags. So if 5 extra bags leave, the camera knows it was 5, and the next stock count shows which brand.
 
-Whoever takes the money should enter the bill, not the worker who loads. The camera can only catch a difference from what was typed in.
+A bill entered before loading is the stronger check. Naming a load afterwards mostly repeats what the camera saw. Whoever takes the money should do it, not the worker who loads.
+
+The model rests while nothing moves (`video.rest_when_still`), so the camera can stay on day and night.
 
 ## How it works
 
@@ -61,7 +67,7 @@ Then start it:
 streamlit run app.py
 ```
 
-Set `OWNER_PIN` in `.env`. Without the PIN, workers can start and finish a loading but cannot change stock, cancel a bill or stop the camera.
+Set `OWNER_PIN` in `.env`. Without the PIN, workers can start and finish a loading but cannot change stock, name a load, cancel a bill or switch the camera.
 
 ### Viewing from outside the shop
 
@@ -99,7 +105,7 @@ It uses a temporary database and exits with 1 on a mismatch. Add `--every 3` to 
 - **Speed matters.** On a 10 fps test clip, processing every frame found 29 crossings, every 2nd frame 25, and every 3rd frame 17. Stay above about 8 frames/s.
 - **Bags must be visible.** Two bags stacked on a shoulder count as two only if the model can see both.
 - **The camera count drifts.** A missed bag looks the same as a stolen one, so treat a difference as a reason to check, not as proof. A stock count resets it.
-- **One loading at a time.** Two customers loading through one door together cannot be told apart.
+- **One loading at a time.** Two customers loading together cannot be told apart. Two loading one after the other without a bill, with no 5-minute pause, are logged as one order.
 - **One door.** Bags leaving by a way this camera does not see are only found by a stock count.
 - **Computer access.** Someone who can use this computer can close the app or delete its database. Keep it locked.
 - **Vanished-item alerts are off by default.** Stacking hides bags during normal work, so each stored bag would raise a false alarm. Only turn it on for a camera that always sees every bag.

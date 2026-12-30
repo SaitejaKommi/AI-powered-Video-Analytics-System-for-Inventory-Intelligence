@@ -26,10 +26,11 @@ class AlertManager:
 
     def _send(self, timestamp, alert_type, object_id, detail):
         msg = EmailMessage()
-        msg["Subject"] = f"Shop camera alert: {alert_type}"
+        titles = {"DAY_TOTAL": "Today's total sale", "LOW_STOCK": "Stock is low"}
+        msg["Subject"] = titles.get(alert_type, f"Shop camera alert: {alert_type}")
         msg["From"] = self.sender
         msg["To"] = self.receiver
-        msg.set_content(f"{timestamp}\n{alert_type} (ID {object_id})\n{detail}\n\nCheck the dashboard.")
+        msg.set_content(f"{timestamp}\n{detail}\n\nCheck the dashboard.")
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
                 smtp.login(self.sender, self.password)

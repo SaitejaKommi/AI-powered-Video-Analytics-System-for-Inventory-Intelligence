@@ -70,6 +70,7 @@ def validate(cfg):
     for key in ("new_track_thresh", "high_thresh", "low_thresh", "match_thresh"):
         number("tracking", key, 0, 1)
     number("tracking", "track_buffer", 1, kind=int)
+    number("counting", "order_gap_minutes", 0.5)
     number("alerts", "cooldown_seconds", 0)
     number("alerts", "vanish_after_seconds", 0)
     number("alerts", "camera_offline_seconds", 0)
